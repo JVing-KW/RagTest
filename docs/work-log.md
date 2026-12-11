@@ -1,0 +1,91 @@
+# 작업 기록
+
+RagTest 프로젝트를 진행하면서 한 작업과 주고받은 질문·결정 사항을 정리한 문서입니다.
+
+- 저장소: https://github.com/JVing-KW/RagTest
+- 구성: Spring Boot 4.2 + Spring AI 2.1.0 / Ollama(Google Colab, ngrok으로 노출) / AWS RDS PostgreSQL + pgvector / Vue 3 + Vite 프론트엔드
+
+---
+
+## 2026-12-10 ~ 11: Colab Ollama 가이드 점검과 모델 변경
+
+### 가이드 문서 점검 (`docs/colab-ollama.md`)
+노트북, `application.properties`, `.env.example`과 대조한 결과 서로 어긋나는 내용은 없었고, 다음 보완 사항을 찾았다. 아래 "모델 저장 방식 변경" 작업 때 모두 반영했다.
+- `.env`는 앱이 시작할 때만 읽히므로, ngrok 주소를 바꾸면 Spring 앱을 재시작해야 한다는 안내 추가
+- `OLLAMA_BASE_URL` 끝에 `/`를 붙이지 말라는 안내 추가
+- 모델 다운로드에 시간이 걸린다는 안내 추가
+
+### Q&A
+**Q. llama3.1 모델은 어디에 다운로드되나?**
+로컬 Mac이 아니라 Colab 런타임(구글 서버의 VM) 안의 `/root/.ollama/models`에 받는다. 세션이 끊기면 VM과 함께 지워진다. 로컬 Spring 앱은 ngrok 주소로 요청만 보내고 모델을 갖고 있지 않다(`pull-model-strategy=never`).
+
+**Q. 모델의 용도는?**
+RAG에는 모델이 두 개 들어간다.
+
+| 모델 | 역할 |
+|---|---|
+| `nomic-embed-text` | 문서와 질문을 768차원 벡터로 변환 (검색용). 바꾸면 DB를 다시 만들고 문서를 다시 넣어야 함 |
+| 답변 모델 (`llama3.1` → 현재 `qwen3:4b`) | 검색된 문서를 참고해 답변 생성. 자유롭게 교체 가능 |
+
+질문 처리 흐름: 질문 → 임베딩 → pgvector에서 비슷한 문서 검색 → 답변 모델이 문서를 참고해 답변 작성.
+
+### 결정: 답변 모델을 `qwen3:4b`로, 모델 파일은 구글 드라이브에 저장
+- 원래 Drive에 qwen3-4b HF 파일을 넣고 `transformers`(`AutoModelForCausalLM`)로 불러오고 있었다. 하지만 이렇게 하면 모델이 Colab의 파이썬 메모리에만 올라가고, **Ollama API로만 모델을 호출하는 앱에서는 쓸 수 없다.**
+- 검토한 방법
+  1. **Drive에 Ollama 모델 폴더 저장 (선택)**: `OLLAMA_MODELS=/content/drive/MyDrive/models/ollama`. 처음 한 번만 다운로드하고 다음 세션부터는 Drive에서 불러온다. 앱 코드는 바꾸지 않는다.
+  2. 기존 HF 파일을 `ollama create`로 변환: 변환 시간이 길고, Ollama 버전에 따라 Qwen3 변환이 실패할 수 있다.
+  3. transformers를 유지하고 vLLM 같은 OpenAI 호환 서버로 띄운 뒤 앱을 Spring AI OpenAI 스타터로 수정: 변경 범위가 가장 크다.
+- "다운로드 대신 Drive에서 가져올 수 있나?" → 1번 방식이면 두 번째 세션부터 이미 Drive에서 가져온다. 다운로드는 처음 한 번뿐이라 현재 코드를 그대로 쓰기로 했다.
+
+### 변경 내용 (커밋 `f9d43d0`, push 완료)
+- `colab/ollama_server.ipynb`: 단계를 설치 → Drive 마운트 → 서버 실행(`OLLAMA_MODELS`=Drive) → 모델 준비(없을 때만 pull) → ngrok 순서로 정리
+- `.env`, `.env.example`, `application.properties`: `OLLAMA_CHAT_MODEL` 기본값을 `llama3.1`에서 `qwen3:4b`로 변경
+- `docs/colab-ollama.md`: 새 흐름에 맞게 다시 작성 (Drive 용량 약 3GB, 앱 재시작, Qwen3 thinking 주의, transformers 모델은 앱에서 쓸 수 없다는 설명)
+
+### 주의: Qwen3 thinking 모드
+Qwen3는 답변 앞에 `<think>...</think>`를 출력할 수 있다. 끄려면 시스템 프롬프트에 `/no_think`를 넣거나 Ollama 요청에 `think: false`를 넘긴다. Spring AI 2.1.0에 `ThinkOption` 클래스는 있지만 properties로 설정되는지는 확인하지 못해서 앱 설정은 바꾸지 않았다. 일단 프론트에서 `<think>` 부분을 따로 분리해 보여 준다.
+
+### 기타
+- 노트북은 이미 Ollama 설치부터 모델 다운로드까지 한 파일에 들어 있다. Drive에 넣으려면 Colab의 **파일 → 노트북 업로드**를 쓰거나, **GitHub 탭에서 `JVing-KW/RagTest`를 연 뒤 Drive에 사본 저장**을 한다. (이 Mac에서는 Drive에 직접 접근할 수단이 없음)
+
+---
+
+## 2026-12-11: Vue 프론트엔드
+
+### 화면 (`frontend/`, Vue 3 + Vite)
+- **문서 등록 패널**: 텍스트 붙여 넣기(`POST /api/documents`) 또는 `.txt`/`.md` 파일 업로드(`POST /api/documents/upload`). 등록 후 저장된 청크 수를 표시한다.
+- **질문 패널**: 채팅 형태(`POST /api/chat`)
+  - Enter 전송, Shift+Enter 줄바꿈 (한글 조합 중 Enter는 무시)
+  - 답변 아래에 참고 문서 이름과 응답 시간 표시. 근거 문서가 없으면 "참고한 문서 없음" 표시
+  - `<think>` 내용은 답변에서 빼고 "모델의 생각 과정 보기"로 접어서 표시
+
+| 파일 | 내용 |
+|---|---|
+| `frontend/src/components/ChatPanel.vue` | 질문 화면 |
+| `frontend/src/components/DocumentPanel.vue` | 문서 등록 |
+| `frontend/src/api.js` | API 호출, `<think>` 분리 |
+| `frontend/vite.config.js` | 개발 서버 `/api` → `localhost:8080` 프록시 |
+
+### 결정: 백엔드와 따로 배포
+나중에 서버에 따로 올릴 예정이다. 같은 저장소 안에 두되, 배포는 따로 할 수 있게 했다. 저장소 분리가 필요해지면 `git subtree split`으로 커밋 기록까지 옮길 수 있다.
+- 프론트: `VITE_API_BASE_URL`로 백엔드 주소를 지정한다(`frontend/.env.example` 참고). 비어 있으면 같은 도메인의 `/api`를 호출한다.
+- 백엔드: `CorsConfig.java`를 추가했다. `CORS_ALLOWED_ORIGINS`에 적힌 주소에서 오는 `/api/**` 요청을 허용한다(기본값 `http://localhost:5173`).
+
+배포 방법:
+- **도메인을 따로 쓸 때**: 프론트 `.env.production`에 `VITE_API_BASE_URL=https://api.example.com`을 넣고 빌드한다. 백엔드 `.env`에는 `CORS_ALLOWED_ORIGINS=https://rag.example.com`을 넣는다. 주소는 빌드할 때 코드에 들어가므로 바뀌면 다시 빌드해야 한다.
+- **nginx로 한 도메인에 올릴 때**: `VITE_API_BASE_URL`을 비워 두고, nginx에서 `/api`를 백엔드로 넘긴다. CORS 설정은 필요 없다.
+
+### 실행
+```bash
+./gradlew bootRun          # 백엔드 (프로젝트 루트)
+cd frontend && npm run dev  # 프론트 → http://localhost:5173
+```
+
+---
+
+## 다음 할 일
+1. Colab에서 노트북 실행 (처음에는 `qwen3:4b` 약 2.5GB 다운로드, Drive 여유 공간 3GB 이상 필요)
+2. 출력된 ngrok 주소를 `.env`의 `OLLAMA_BASE_URL`에 넣고 Spring 앱 재시작
+3. 프론트에서 문서를 등록하고 질문해서 end-to-end 확인
+4. 답변에 `<think>`가 섞여 나오면 앱에서 thinking 모드 끄기
+5. 프론트엔드와 CORS 변경 사항 커밋 (아직 커밋하지 않음)

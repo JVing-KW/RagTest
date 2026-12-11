@@ -1,0 +1,180 @@
+# 개발 스펙
+
+RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니다.
+(기준: 2026-12-11, 커밋 `2607e68`)
+
+- 저장소: https://github.com/JVing-KW/RagTest (`main`)
+- 목적: 등록한 문서를 근거로 답하는 RAG 챗봇을 테스트한다. 관련 문서가 없으면 일반 지식으로 답하고, 그렇다는 사실을 답변에 밝힌다.
+- 설정 상세는 [`rag-config.md`](rag-config.md), Colab 실행 방법은 [`colab-ollama.md`](colab-ollama.md), 진행 기록은 [`work-log.md`](work-log.md)를 참고하세요.
+
+---
+
+## 1. 시스템 구성
+
+```
+[Vue 프론트엔드 :5173]  ──/api──▶  [Spring Boot 백엔드 :8080]  ──HTTPS(ngrok)──▶  [Google Colab: Ollama :11434]
+                                            │                                        qwen3:4b, nomic-embed-text
+                                            │                                        모델 파일: Google Drive
+                                            ▼
+                                  [AWS RDS PostgreSQL 18.3 + pgvector]
+```
+
+| 구성 요소 | 실행 위치 | 역할 |
+|---|---|---|
+| 프론트엔드 | 로컬 (`npm run dev`) | 문서 등록, 질문/답변 화면 |
+| 백엔드 | 로컬 (IntelliJ 또는 `./gradlew bootRun`) | REST API, 문서 분할·임베딩·검색, LLM 호출 |
+| LLM 서버 | Google Colab (T4 GPU) | Ollama로 답변 모델과 임베딩 모델 제공 |
+| 터널 | Colab → ngrok | Colab의 Ollama를 고정 공개 주소(`*.ngrok-free.dev`)로 노출 |
+| 벡터 DB | AWS RDS (ap-southeast-2, `database-1`) | `vector_store` 테이블에 청크와 벡터 저장 |
+
+---
+
+## 2. 백엔드
+
+| 항목 | 버전 / 값 |
+|---|---|
+| 언어 | Java 21 (Gradle toolchain, 로컬 OpenJDK 21.0.3) |
+| 빌드 | Gradle 9.9.3 (wrapper) |
+| 프레임워크 | Spring Boot 4.2.0 |
+| AI 프레임워크 | Spring AI 2.1.0 (BOM으로 버전 관리) |
+| DB 드라이버 | PostgreSQL JDBC (Boot 관리 버전) |
+| 기타 | Lombok |
+| 패키지 | `com.example.ragtest` |
+| 포트 | 8080 (기본값) |
+
+### 주요 의존성
+| 의존성 | 용도 |
+|---|---|
+| `spring-boot-starter-webmvc` | REST API |
+| `spring-boot-starter-restclient` | Ollama HTTP 호출 |
+| `spring-boot-starter-data-jpa` | DataSource 구성 (pgvector가 사용) |
+| `spring-ai-starter-model-ollama` | 채팅 모델 + 임베딩 모델 |
+| `spring-ai-starter-vector-store-pgvector` | 벡터 저장소 (`PgVectorStore`) |
+| `spring-ai-vector-store-advisor` | `QuestionAnswerAdvisor` (RAG 검색 + 프롬프트 삽입) |
+
+### 소스 구성
+| 파일 | 역할 |
+|---|---|
+| `config/RagConfig.java` | `ChatClient` 빈, 시스템 프롬프트, RAG 템플릿, 검색 조건 |
+| `config/RagProperties.java` | `rag.top-k`, `rag.similarity-threshold` 바인딩 |
+| `config/CorsConfig.java` | `/api/**` CORS 허용 |
+| `service/DocumentIngestionService.java` | 청크 분할 → 임베딩 → 저장 |
+| `service/RagService.java` | 질문 → 답변 + 출처 |
+| `controller/RagController.java` | REST 엔드포인트 |
+
+### API
+| 메서드 | 경로 | 요청 | 응답 |
+|---|---|---|---|
+| POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "chunks"}` |
+| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
+| POST | `/api/chat` | `{"question"}` | `{"answer", "sources"}` |
+
+---
+
+## 3. RAG 파라미터
+
+| 항목 | 값 | 설정 위치 |
+|---|---|---|
+| 답변 모델 | `qwen3:4b` (Q4_K_M, 약 2.5GB) | `OLLAMA_CHAT_MODEL` |
+| temperature | 0.2 | `application.properties` |
+| 임베딩 모델 | `nomic-embed-text` (약 274MB) | `OLLAMA_EMBEDDING_MODEL` |
+| 임베딩 차원 | 768 | `EMBEDDING_DIMENSIONS` |
+| 청크 크기 / 겹침 | 500 / 50 토큰 (`TokenTextSplitter`) | `DocumentIngestionService` |
+| 검색 개수 (top-k) | 4 | `rag.top-k` |
+| 유사도 임계값 | 0.5 | `rag.similarity-threshold` |
+| 거리 함수 / 인덱스 | 코사인 거리 / HNSW | `spring.ai.vectorstore.pgvector.*` |
+| 답변 방식 | 하이브리드: 문서 우선, 없으면 일반 지식 + 안내 문구 | `RagConfig` |
+| 모델 자동 다운로드 | 안 함 (`pull-model-strategy=never`) | Colab에서 미리 받아 둠 |
+
+---
+
+## 4. 데이터베이스
+
+| 항목 | 값 |
+|---|---|
+| DBMS | PostgreSQL 18.3 (AWS RDS, ap-southeast-2) |
+| 확장 | `vector` (pgvector) |
+| 테이블 | `vector_store` (앱 시작 시 자동 생성, `initialize-schema=true`) |
+| 접속 | SSL 필수 (`sslmode=require`), 접속 정보는 `.env` |
+| 현재 데이터 | `듄.txt` 47개 청크 (테스트용) |
+
+---
+
+## 5. LLM 서버 (Google Colab)
+
+| 항목 | 값 |
+|---|---|
+| 노트북 | `colab/ollama_server.ipynb` |
+| 런타임 | T4 GPU |
+| Ollama | 0.40.21 (실행할 때마다 최신 버전 설치) |
+| 모델 저장 위치 | Google Drive `MyDrive/models/ollama` (`OLLAMA_MODELS`) |
+| 터널 | pyngrok, `host_header="rewrite"` |
+| 공개 주소 | 계정에 고정된 dev 도메인 `*.ngrok-free.dev` (세션이 바뀌어도 같음) |
+| 인증 | Colab 보안 비밀 `NGROK_AUTHTOKEN` |
+| 제약 | 사용하지 않으면 약 90분, 최대 약 12시간 뒤 세션 종료. 무료 ngrok은 터널을 한 번에 하나만 열 수 있음 |
+
+---
+
+## 6. 프론트엔드
+
+| 항목 | 버전 / 값 |
+|---|---|
+| 프레임워크 | Vue 3.5.47 |
+| 빌드 도구 | Vite 6.4.6, `@vitejs/plugin-vue` 5.2.4 |
+| 로컬 Node / npm | v23.6.1 / 11.11.0 |
+| 개발 서버 | 5173, `/api` → `localhost:8080` 프록시 |
+| 배포 시 백엔드 주소 | `VITE_API_BASE_URL` (`frontend/.env.production`, 빌드할 때 코드에 들어감) |
+| 화면 | `DocumentPanel.vue` (문서 등록), `ChatPanel.vue` (질문/답변) |
+| 기타 | Qwen3 `<think>` 출력은 `api.js`의 `splitThinking()`으로 분리해 접어서 표시 |
+
+---
+
+## 7. 환경 변수
+
+`.env`는 git에 올리지 않습니다. 백엔드는 `.env.example`, 프론트는 `frontend/.env.example`을 복사해서 만드세요.
+
+| 변수 | 사용처 | 기본값 |
+|---|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | 백엔드 | localhost, 5432, postgres |
+| `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE` | 백엔드 | postgres, (빈값), require |
+| `OLLAMA_BASE_URL` | 백엔드 | http://localhost:11434 |
+| `OLLAMA_CHAT_MODEL` | 백엔드 | qwen3:4b |
+| `OLLAMA_EMBEDDING_MODEL` | 백엔드 | nomic-embed-text |
+| `EMBEDDING_DIMENSIONS` | 백엔드 | 768 |
+| `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:5173 |
+| `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |
+
+---
+
+## 8. 실행 순서
+
+1. **Colab**: `colab/ollama_server.ipynb`를 열어 셀 1~5단계를 순서대로 실행합니다.
+2. **백엔드**: 프로젝트 루트에서 실행합니다.
+   ```bash
+   ./gradlew bootRun
+   ```
+   IntelliJ에서 `RagTestApplication`을 실행해도 됩니다.
+3. **프론트엔드**: 아래 명령을 실행한 뒤 http://localhost:5173 으로 들어갑니다.
+   ```bash
+   cd frontend && npm install && npm run dev
+   ```
+   `npm install`은 처음 한 번만 하면 됩니다.
+4. **연결 확인**
+   ```bash
+   curl -H "ngrok-skip-browser-warning: 1" $OLLAMA_BASE_URL/api/tags
+   ```
+   `$OLLAMA_BASE_URL`에는 `.env`에 넣은 ngrok 주소를 씁니다.
+
+---
+
+## 9. 현재 상태와 알려진 문제
+
+| 항목 | 상태 |
+|---|---|
+| 전체 연결 (Colab ↔ 백엔드 ↔ 프론트, RDS) | 정상 |
+| 문서 임베딩·검색 | 정상 (`듄.txt`, `sources`에 출처 표시) |
+| 답변 품질 | `qwen3:4b`가 검색된 문서를 무시하고 일반 지식으로 답하거나 틀린 내용을 답함. 답변 모델을 바꿔 다시 테스트할 예정 |
+| 빈 질문 처리 | `{}`를 보내면 400이 아니라 500 에러 |
+| 업로드 형식 | `.txt`, `.md`만 지원 (UTF-8) |
+| 테스트 코드 | 기본 `RagTestApplicationTests`만 있음 |
+| 배포 | 아직 안 함 (로컬 실행만) |

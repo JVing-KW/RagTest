@@ -104,8 +104,19 @@ cd frontend && npm run dev  # 프론트 → http://localhost:5173
 
 ---
 
+## 2026-12-11: end-to-end 연결 확인과 하이브리드 답변으로 변경
+
+### 연결 확인
+- Colab Ollama(ngrok) → Spring(8080) → 프론트(5173) 연결 확인 완료.
+- 처음에 `/api/chat`이 500을 낸 원인: ngrok 주소가 `ERR_NGROK_8012`(502)를 돌려줬다. 터널은 살아 있지만 Colab의 `ollama serve`가 죽은 상태였다. Colab 셀을 다시 실행해서 해결했다. 주소는 바뀌지 않았다.
+
+### 하이브리드 답변
+- 기존에는 문서가 없으면 답하지 못했다. 시스템 프롬프트("컨텍스트에 있는 내용만 사용")와 `QuestionAnswerAdvisor` 기본 템플릿("not prior knowledge ... can't answer") 두 곳에서 막혀 있었다.
+- `RagConfig`에서 둘 다 교체했다. 관련 문서가 있으면 문서를 근거로 답하고, 없으면 일반 지식으로 답하되 첫 줄에 `(등록된 문서에 없는 내용이라 일반 지식으로 답변합니다)`를 붙인다.
+- 확인: "대한민국의 수도는 어디야?" → 위 안내 문구 + "서울입니다", `sources: []`.
+
+---
+
 ## 다음 할 일
-1. Colab 🔑에 `NGROK_AUTHTOKEN`을 추가하고 노트북 다시 실행 (모델은 이미 Drive에 있음)
-2. 출력된 ngrok 주소를 `.env`의 `OLLAMA_BASE_URL`에 넣고 Spring 앱 재시작
-3. 프론트에서 문서를 등록하고 질문해서 end-to-end 확인
-4. 답변에 `<think>`가 섞여 나오면 앱에서 thinking 모드 끄기
+1. 프론트에서 문서를 등록하고 질문해서 출처(sources)와 함께 답하는지 확인
+2. 답변에 `<think>`가 섞여 나오면 앱에서 thinking 모드 끄기

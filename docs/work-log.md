@@ -83,9 +83,29 @@ cd frontend && npm run dev  # 프론트 → http://localhost:5173
 
 ---
 
+프론트엔드와 CORS 변경, 이 문서를 커밋 `1d4019d`로 push했다.
+
+---
+
+## 2026-12-11: Colab 첫 실행 결과와 노트북 정리
+
+### 첫 실행 결과 (Colab에서 GitHub로 저장된 노트북 출력 기준)
+- Ollama 0.40.21 설치, Drive 마운트, 서버 실행: 정상
+- 모델 준비: `qwen3:4b`(2.5GB)와 `nomic-embed-text:latest`(274MB)를 Drive에 다운로드 완료. 다음 세션부터는 다운로드 없이 넘어간다.
+- ngrok: `Secret NGROK_AUTHTOKEN does not exist` 에러로 실패. 🔑(보안 비밀)에 `NGROK_AUTHTOKEN`을 추가하고 노트북 액세스를 켜야 한다.
+
+### 노트북 정리
+- Colab의 "GitHub에 저장"으로 저장소 루트에 `ollama_server.ipynb`가 따로 생겼다(`1a76412`). 이 파일을 삭제하고 `colab/ollama_server.ipynb` 하나만 남겼다.
+- 루트 노트북에 다시 들어가 있던 transformers 모델 로딩 셀은 옮기지 않았다. 앱이 쓰지 않는 모델을 GPU에 한 번 더 올려 메모리만 차지하기 때문이다.
+- 옮긴 것
+  - Open in Colab 배지 (`colab/` 경로를 가리키도록 수정)
+  - ngrok 셀 에러 처리: 토큰이 없을 때, 노트북 액세스가 꺼져 있을 때, 터널 연결이 실패했을 때를 구분해서 안내
+- 앞으로 Colab에서 GitHub로 저장할 때는 경로를 `colab/ollama_server.ipynb`로 지정한다.
+
+---
+
 ## 다음 할 일
-1. Colab에서 노트북 실행 (처음에는 `qwen3:4b` 약 2.5GB 다운로드, Drive 여유 공간 3GB 이상 필요)
+1. Colab 🔑에 `NGROK_AUTHTOKEN`을 추가하고 노트북 다시 실행 (모델은 이미 Drive에 있음)
 2. 출력된 ngrok 주소를 `.env`의 `OLLAMA_BASE_URL`에 넣고 Spring 앱 재시작
 3. 프론트에서 문서를 등록하고 질문해서 end-to-end 확인
 4. 답변에 `<think>`가 섞여 나오면 앱에서 thinking 모드 끄기
-5. 프론트엔드와 CORS 변경 사항 커밋 (아직 커밋하지 않음)

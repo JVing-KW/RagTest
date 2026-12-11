@@ -154,7 +154,8 @@ spring.ai.vectorstore.pgvector.distance-type=COSINE_DISTANCE
 spring.ai.vectorstore.pgvector.dimensions=${EMBEDDING_DIMENSIONS:768}
 
 # --- Ollama (Google Colab) ---
-# Colab에서 ngrok으로 노출한 주소. 끝에 / 붙이지 않기. Colab 세션마다 바뀜.
+# Colab에서 ngrok으로 노출한 주소. 끝에 / 붙이지 않기.
+# ngrok 계정에 고정된 dev 도메인(*.ngrok-free.dev)이라 Colab 세션이 바뀌어도 그대로다.
 spring.ai.ollama.base-url=${OLLAMA_BASE_URL:http://localhost:11434}
 # 답변 생성 모델 (자유롭게 교체 가능)
 spring.ai.ollama.chat.options.model=${OLLAMA_CHAT_MODEL:qwen3:4b}

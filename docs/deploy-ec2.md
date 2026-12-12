@@ -1,0 +1,150 @@
+# AWS EC2 배포
+
+Spring Boot 백엔드와 Vue 프론트엔드를 EC2 한 대에 올리는 방법입니다. LLM(Ollama)은 계속 Colab에서 돌리고, DB는 기존 RDS를 그대로 씁니다.
+
+## 구성
+
+```
+브라우저 ──80──▶ [EC2: nginx] ─┬─ /        → /usr/share/nginx/ragtest (Vue 빌드 결과)
+                               └─ /api/... → 127.0.0.1:8080 (Spring Boot, 내장 Tomcat 11)
+                                                 │                  │
+                                                 ▼                  ▼
+                                          [RDS PostgreSQL]   [Colab Ollama (ngrok)]
+```
+
+- **백엔드**: `java -jar`로 실행하면 앱 안에 들어 있는 Tomcat이 함께 뜹니다. Tomcat을 따로 설치할 필요가 없습니다. systemd가 이 명령을 대신 실행하고, 앱이 죽으면 다시 띄우고, 서버가 재부팅되면 자동으로 시작합니다.
+- **프론트**: `npm run build`로 만든 정적 파일을 nginx가 그대로 내려줍니다. EC2에 Node를 설치할 필요가 없습니다.
+- 화면과 API가 같은 주소라서 **CORS 설정이 필요 없고**, 8080 포트는 외부에 열지 않아도 됩니다.
+
+## 파일
+
+| 파일 | 위치 | 역할 |
+|---|---|---|
+| `deploy/deploy.sh` | 로컬에서 실행 | 빌드 → 업로드 → 재시작 |
+| `deploy/setup-ec2.sh` | EC2에서 실행 (`--setup`이 대신 실행) | Java·nginx 설치, 서비스 등록, 필요하면 swap 생성 |
+| `deploy/ragtest.service` | → `/etc/systemd/system/` | 백엔드 systemd 서비스 |
+| `deploy/nginx-ragtest.conf` | → `/etc/nginx/conf.d/ragtest.conf` | 정적 파일 서빙과 `/api` 프록시 |
+| `deploy/deploy.env.example` | 복사해서 `deploy/deploy.env`로 사용 (git 제외) | EC2 주소, SSH 키 경로 |
+
+EC2에 올라가는 위치:
+
+| 경로 | 내용 |
+|---|---|
+| `/opt/ragtest/app.jar` | 백엔드 |
+| `/opt/ragtest/.env` | 서버용 환경 변수 (권한 600) |
+| `/usr/share/nginx/ragtest/` | 프론트 빌드 결과 |
+
+---
+
+## 1. AWS 준비 (콘솔에서 한 번)
+
+### EC2 인스턴스
+| 항목 | 권장 값 | 이유 |
+|---|---|---|
+| 리전 | **ap-southeast-2 (시드니)** | RDS와 같은 리전·VPC여야 내부 통신이 되고, RDS 퍼블릭 액세스를 끌 수 있음 |
+| AMI | Amazon Linux 2023 | 스크립트가 `dnf`와 Corretto 패키지 기준 |
+| 유형 | `t3.small` (2GB) | `t3.micro`(1GB)도 되지만 setup 스크립트가 swap 2GB를 만들고, 그래도 느릴 수 있음 |
+| 스토리지 | 기본 8GB면 충분 | 모델은 Colab에 있음 |
+| 키 페어 | 새로 만들어 `.pem` 저장 | `chmod 400 키.pem` |
+
+### 보안 그룹
+**EC2 보안 그룹 (인바운드)**
+| 포트 | 소스 | 용도 |
+|---|---|---|
+| 22 | 내 IP | SSH |
+| 80 | 0.0.0.0/0 | 웹 |
+| 443 | 0.0.0.0/0 | HTTPS (나중에) |
+
+8080은 열지 않습니다. nginx가 서버 안에서 넘겨주기 때문입니다.
+
+**RDS 보안 그룹 (인바운드)**: 5432 포트의 소스로 **EC2 보안 그룹 ID**를 추가합니다. 빠뜨리면 백엔드가 시작할 때 DB 연결 타임아웃으로 죽습니다.
+
+### 퍼블릭 IP 고정 (선택)
+EC2를 중지했다가 시작하면 퍼블릭 IP가 바뀝니다. 바뀌지 않게 하려면 **탄력적 IP**를 할당해서 연결하세요.
+
+---
+
+## 2. 로컬 준비
+
+```bash
+cp deploy/deploy.env.example deploy/deploy.env
+# EC2_HOST, SSH_KEY 값 채우기
+```
+
+서버에 올릴 `.env`도 확인합니다. 지금 로컬 `.env`를 그대로 올리는 방식입니다.
+- `CORS_ALLOWED_ORIGINS`: nginx 구성에서는 쓰이지 않으므로 그대로 둬도 됩니다.
+- `OLLAMA_BASE_URL`: ngrok 고정 주소 그대로
+- `DB_*`: 그대로. EC2와 RDS가 같은 VPC면 같은 엔드포인트가 내부 IP로 연결됩니다.
+
+프론트는 `VITE_API_BASE_URL`이 **비어 있어야** 합니다. `frontend/.env.production`을 만들지 마세요. 파일이 있으면 배포 스크립트가 경고를 띄웁니다.
+
+---
+
+## 3. 최초 배포
+
+```bash
+deploy/deploy.sh --setup   # Java 21, nginx 설치, 서비스·nginx 설정 등록 (한 번만)
+deploy/deploy.sh --env     # .env 업로드
+deploy/deploy.sh           # 백엔드 + 프론트 빌드·배포
+```
+
+끝나면 `http://<EC2_HOST>`로 접속합니다. 질문하기 전에 Colab에서 Ollama가 켜져 있는지 확인하세요.
+
+## 4. 이후 배포
+
+| 바뀐 것 | 명령 |
+|---|---|
+| 둘 다 | `deploy/deploy.sh` |
+| Java 코드·설정만 | `deploy/deploy.sh --backend` |
+| Vue만 | `deploy/deploy.sh --frontend` (nginx 재시작 필요 없음) |
+| `.env` | `deploy/deploy.sh --env` 후 `deploy/deploy.sh --backend` (`.env`는 시작할 때만 읽힘) |
+| `ragtest.service` 또는 nginx 설정 | `deploy/deploy.sh --setup` 다시 실행 |
+
+### 스크립트가 하는 일
+**`--backend`**
+1. `./gradlew clean bootJar`로 jar 빌드
+2. 서버에 `app.jar.new`로 올린 뒤 `app.jar`로 교체
+3. `systemctl restart ragtest`로 재시작
+4. 최대 90초 동안 8080 응답을 기다림. 실패하면 최근 로그 40줄 출력
+
+**`--frontend`**
+1. `npm run build`로 프론트 빌드
+2. `rsync --delete`로 `dist/`를 서버와 똑같이 맞춤 (이전 빌드 파일은 삭제)
+
+---
+
+## 5. 서버에서 자주 쓰는 명령
+
+```bash
+ssh -i 키.pem ec2-user@<EC2_HOST>
+
+sudo systemctl status ragtest          # 백엔드 상태
+sudo journalctl -u ragtest -f          # 백엔드 로그 (실시간)
+sudo systemctl restart ragtest         # 백엔드 재시작
+sudo tail -f /var/log/nginx/error.log  # nginx 에러 로그
+sudo nginx -t && sudo systemctl reload nginx   # nginx 설정 다시 읽기
+```
+
+---
+
+## 6. 문제 해결
+
+| 증상 | 원인 / 확인 |
+|---|---|
+| 백엔드가 뜨다가 죽음, 로그에 DB 연결 타임아웃 | RDS 보안 그룹에 EC2 보안 그룹이 추가됐는지 확인 |
+| `.env` 관련 값이 기본값(localhost)으로 잡힘 | `/opt/ragtest/.env`가 있는지 확인. 서비스의 `WorkingDirectory`가 `/opt/ragtest`여야 함 |
+| 화면에서 `502 Bad Gateway` | 백엔드가 꺼져 있음 → `systemctl status ragtest` |
+| 질문하면 `504 Gateway Time-out` | LLM 답변이 300초를 넘음 → nginx `proxy_read_timeout` 조정 |
+| 질문하면 500, 로그에 Ollama 연결 오류 | Colab 세션 종료 또는 `ollama serve` 중단 → Colab 셀 다시 실행 (ngrok 주소는 그대로라 서버는 재시작할 필요 없음) |
+| 문서 업로드 시 `413` | 파일이 10MB 초과 → nginx `client_max_body_size` 조정 |
+| 새로고침하면 404 | nginx 설정의 `try_files ... /index.html` 확인 |
+| 백엔드가 자주 죽음 (OOM) | 인스턴스 메모리 부족 → `t3.small` 이상, 또는 `ragtest.service`의 `-Xmx` 조정 |
+
+---
+
+## 7. 나중에 할 일
+
+- **HTTPS**: 도메인을 연결한 뒤 `certbot`(Let's Encrypt)으로 nginx에 인증서를 붙입니다.
+- **RDS 퍼블릭 액세스 끄기**: EC2에서 접속되는 걸 확인한 뒤 끄면 DB가 외부에 노출되지 않습니다. 다만 로컬 IntelliJ에서는 더 이상 DB에 직접 접속할 수 없습니다.
+- **Ollama 의존성**: Colab 세션이 끊기면 서버의 채팅도 멈춥니다. 계속 운영하려면 GPU가 있는 EC2에 Ollama를 올리거나, 외부 LLM API로 바꾸는 방법을 검토합니다.
+- **헬스 체크**: `spring-boot-starter-actuator`를 추가하면 `/actuator/health`로 상태를 확인할 수 있어서, 배포 스크립트의 기동 확인을 더 정확하게 할 수 있습니다.

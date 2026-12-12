@@ -17,7 +17,7 @@ cd "$ROOT"
 # shellcheck disable=SC1091
 source deploy/deploy.env
 : "${EC2_HOST:?deploy.env 에 EC2_HOST 를 넣으세요}"
-EC2_USER="${EC2_USER:-ec2-user}"
+EC2_USER="${EC2_USER:-ubuntu}"
 : "${SSH_KEY:?deploy.env 에 SSH_KEY 를 넣으세요}"
 
 REMOTE="$EC2_USER@$EC2_HOST"

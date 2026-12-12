@@ -2,6 +2,21 @@
 
 Spring Boot 백엔드와 Vue 프론트엔드를 EC2 한 대에 올리는 방법입니다. LLM(Ollama)은 계속 Colab에서 돌리고, DB는 기존 RDS를 그대로 씁니다.
 
+### 현재 서버 (2026-12-12 확인)
+| 항목 | 값 |
+|---|---|
+| 퍼블릭 IP | `3.104.47.231` (탄력적 IP가 아니면 중지 후 시작할 때 바뀜) |
+| OS | Ubuntu 26.04.1 LTS (x86_64) |
+| 접속 사용자 | `ubuntu` |
+| 키 페어 | 로컬 `~/.ssh/ec2-ragtest.pem` (원래 `~/Downloads/20261208KEY.pem`, 권한 400) |
+| 메모리 / 디스크 | 908MB (t2/t3.micro급) / 6.7GB 중 4.4GB 남음 |
+| 설치 상태 | `--setup` 완료 (OpenJDK 21.0.13, nginx 1.28, swap 2GB). 2026-12-12 첫 배포 완료 |
+| 보안 그룹 | `launch-wizard-1`(22, 80), `ec2-rds-1`(RDS 연결용). EC2와 RDS가 같은 VPC라 내부 IP로 연결됨 |
+| 접속 주소 | http://3.104.47.231 |
+| SSH | `ssh ragtest` (`~/.ssh/config`에 등록) |
+
+스크립트는 **Ubuntu와 Amazon Linux 2023**을 둘 다 지원합니다. OS를 알아서 감지하고, 접속 사용자(`deploy.env`의 `EC2_USER`)로 백엔드를 실행합니다.
+
 ## 구성
 
 ```
@@ -21,8 +36,8 @@ Spring Boot 백엔드와 Vue 프론트엔드를 EC2 한 대에 올리는 방법�
 | 파일 | 위치 | 역할 |
 |---|---|---|
 | `deploy/deploy.sh` | 로컬에서 실행 | 빌드 → 업로드 → 재시작 |
-| `deploy/setup-ec2.sh` | EC2에서 실행 (`--setup`이 대신 실행) | Java·nginx 설치, 서비스 등록, 필요하면 swap 생성 |
-| `deploy/ragtest.service` | → `/etc/systemd/system/` | 백엔드 systemd 서비스 |
+| `deploy/setup-ec2.sh` | EC2에서 실행 (`--setup`이 대신 실행) | OS 감지(Ubuntu는 `apt`, Amazon Linux는 `dnf`) 후 Java 21·nginx 설치, 서비스 등록, 메모리 2GB 미만이면 swap 2GB 생성 |
+| `deploy/ragtest.service` | → `/etc/systemd/system/` | 백엔드 systemd 서비스. `__APP_USER__`는 설치할 때 접속 사용자로 바뀜 |
 | `deploy/nginx-ragtest.conf` | → `/etc/nginx/conf.d/ragtest.conf` | 정적 파일 서빙과 `/api` 프록시 |
 | `deploy/deploy.env.example` | 복사해서 `deploy/deploy.env`로 사용 (git 제외) | EC2 주소, SSH 키 경로 |
 
@@ -65,14 +80,14 @@ Spring Boot 백엔드와 Vue 프론트엔드를 EC2 한 대에 올리는 방법�
 ```bash
 # EC2: 폴더 준비 (--setup 을 실행했다면 생략)
 sudo mkdir -p /opt/ragtest /usr/share/nginx/ragtest
-sudo chown ec2-user:ec2-user /opt/ragtest /usr/share/nginx/ragtest
+sudo chown ubuntu:ubuntu /opt/ragtest /usr/share/nginx/ragtest
 
 # 로컬: 백엔드
-scp -i 키.pem build/libs/RagTest-0.0.1-SNAPSHOT.jar ec2-user@<EC2-IP>:/opt/ragtest/app.jar
-scp -i 키.pem .env ec2-user@<EC2-IP>:/opt/ragtest/.env
+scp -i ~/.ssh/ec2-ragtest.pem build/libs/RagTest-0.0.1-SNAPSHOT.jar ubuntu@3.104.47.231:/opt/ragtest/app.jar
+scp -i ~/.ssh/ec2-ragtest.pem .env ubuntu@3.104.47.231:/opt/ragtest/.env
 
 # 로컬: 프론트 (dist 안의 내용 전체)
-scp -i 키.pem -r frontend/dist/* ec2-user@<EC2-IP>:/usr/share/nginx/ragtest/
+scp -i ~/.ssh/ec2-ragtest.pem -r frontend/dist/* ubuntu@3.104.47.231:/usr/share/nginx/ragtest/
 
 # EC2: 백엔드 재시작
 chmod 600 /opt/ragtest/.env
@@ -88,10 +103,10 @@ sudo systemctl restart ragtest
 | 항목 | 권장 값 | 이유 |
 |---|---|---|
 | 리전 | **ap-southeast-2 (시드니)** | RDS와 같은 리전·VPC여야 내부 통신이 되고, RDS 퍼블릭 액세스를 끌 수 있음 |
-| AMI | Amazon Linux 2023 | 스크립트가 `dnf`와 Corretto 패키지 기준 |
-| 유형 | `t3.small` (2GB) | `t3.micro`(1GB)도 되지만 setup 스크립트가 swap 2GB를 만들고, 그래도 느릴 수 있음 |
+| AMI | Ubuntu (현재 26.04) 또는 Amazon Linux 2023 | 스크립트가 둘 다 지원. 기본 사용자는 Ubuntu `ubuntu`, Amazon Linux `ec2-user` |
+| 유형 | `t3.small`(2GB) 권장 | 현재는 1GB급. setup 스크립트가 swap 2GB를 만들고 힙을 `-Xmx512m`으로 잡아서 돌아가긴 하지만 시작이 느릴 수 있음 |
 | 스토리지 | 기본 8GB면 충분 | 모델은 Colab에 있음 |
-| 키 페어 | 새로 만들어 `.pem` 저장 | `chmod 400 키.pem` |
+| 키 페어 | 인스턴스를 만들 때 정함 (나중에 못 바꿈) | `.pem`은 `~/.ssh/`에 두고 `chmod 400`. 권한이 열려 있으면 SSH가 거부함 |
 
 ### 보안 그룹
 **EC2 보안 그룹 (인바운드)**
@@ -114,7 +129,7 @@ EC2를 중지했다가 시작하면 퍼블릭 IP가 바뀝니다. 바뀌지 않�
 
 ```bash
 cp deploy/deploy.env.example deploy/deploy.env
-# EC2_HOST, SSH_KEY 값 채우기
+# EC2_HOST, EC2_USER(ubuntu / ec2-user), SSH_KEY 값 채우기
 ```
 
 서버에 올릴 `.env`도 확인합니다. 지금 로컬 `.env`를 그대로 올리는 방식입니다.
@@ -162,7 +177,7 @@ deploy/deploy.sh           # 백엔드 + 프론트 빌드·배포
 ## 5. 서버에서 자주 쓰는 명령
 
 ```bash
-ssh -i 키.pem ec2-user@<EC2_HOST>
+ssh -i ~/.ssh/ec2-ragtest.pem ubuntu@3.104.47.231
 
 sudo systemctl status ragtest          # 백엔드 상태
 sudo journalctl -u ragtest -f          # 백엔드 로그 (실시간)
@@ -184,7 +199,9 @@ sudo nginx -t && sudo systemctl reload nginx   # nginx 설정 다시 읽기
 | 질문하면 500, 로그에 Ollama 연결 오류 | Colab 세션 종료 또는 `ollama serve` 중단 → Colab 셀 다시 실행 (ngrok 주소는 그대로라 서버는 재시작할 필요 없음) |
 | 문서 업로드 시 `413` | 파일이 10MB 초과 → nginx `client_max_body_size` 조정 |
 | 새로고침하면 404 | nginx 설정의 `try_files ... /index.html` 확인 |
-| 백엔드가 자주 죽음 (OOM) | 인스턴스 메모리 부족 → `t3.small` 이상, 또는 `ragtest.service`의 `-Xmx` 조정 |
+| 백엔드가 자주 죽음 (OOM) | 인스턴스 메모리 부족 → `free -m`으로 swap 확인, `t3.small` 이상으로 변경, 또는 `ragtest.service`의 `-Xmx` 조정 후 `--setup` 다시 실행 |
+| SSH `Permission denied (publickey)` | 키 페어 또는 사용자 이름이 틀림. Ubuntu는 `ubuntu`, Amazon Linux는 `ec2-user`. 콘솔의 인스턴스 세부 정보에서 키 페어 이름 확인 |
+| SSH `UNPROTECTED PRIVATE KEY FILE` | `chmod 400 ~/.ssh/ec2-ragtest.pem` |
 
 ---
 

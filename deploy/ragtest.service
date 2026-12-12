@@ -1,16 +1,16 @@
 # Spring Boot 백엔드를 systemd 서비스로 실행한다.
-# setup-ec2.sh 가 /etc/systemd/system/ragtest.service 로 복사한다.
+# setup-ec2.sh 가 __APP_USER__ 를 접속 사용자(ubuntu / ec2-user)로 바꿔 /etc/systemd/system/ragtest.service 로 복사한다.
 [Unit]
 Description=RagTest Spring Boot backend
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=ec2-user
+User=__APP_USER__
 # application.properties 가 .env 를 상대 경로(file:.env)로 읽기 때문에 반드시 이 폴더에서 실행해야 한다.
 WorkingDirectory=/opt/ragtest
-# t3.small(2GB) 기준. 인스턴스 메모리에 맞게 조정한다.
-ExecStart=/usr/bin/java -Xms256m -Xmx768m -jar /opt/ragtest/app.jar
+# 1GB 인스턴스(t2/t3.micro) + swap 기준. 2GB 이상이면 -Xmx768m 정도로 늘려도 된다.
+ExecStart=/usr/bin/java -Xms128m -Xmx512m -jar /opt/ragtest/app.jar
 SuccessExitStatus=143
 Restart=on-failure
 RestartSec=5

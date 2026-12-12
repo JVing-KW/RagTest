@@ -173,7 +173,8 @@ rag.top-k=4
 rag.similarity-threshold=0.5
 
 # --- CORS ---
-app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+# 패턴 방식(allowedOriginPatterns). 기본값은 localhost 의 모든 포트
+app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:[*],http://127.0.0.1:[*]}
 ```
 
 ### 환경 변수 (`.env`, 원본은 `.env.example`)
@@ -187,7 +188,7 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:5173}
 | `OLLAMA_CHAT_MODEL` | qwen3:4b | 답변 모델 |
 | `OLLAMA_EMBEDDING_MODEL` | nomic-embed-text | 임베딩 모델 |
 | `EMBEDDING_DIMENSIONS` | 768 | 임베딩 차원 |
-| `CORS_ALLOWED_ORIGINS` | http://localhost:5173 | 프론트 주소 (쉼표로 여러 개) |
+| `CORS_ALLOWED_ORIGINS` | http://localhost:[\*], http://127.0.0.1:[\*] | 허용할 프론트 주소. 쉼표로 여러 개, 포트 와일드카드 `[*]` 가능 |
 | `VITE_API_BASE_URL` (프론트) | (빈값 = 같은 도메인 /api) | `frontend/.env.production`, 빌드 시 고정됨 |
 
 ---

@@ -155,9 +155,67 @@ RAG 설정, 파일 위치, 라이브러리를 한 문서에 모았다.
 
 ---
 
+## 2026-12-11: ngrok 주소 정정, 개발 스펙 문서, EC2 배포 준비
+
+### ngrok 주소는 바뀌지 않는다 (커밋 `2607e68`)
+- 지금 주소가 `*.ngrok-free.dev` 형식이다. 이 형식은 ngrok이 무료 계정마다 하나씩 주는 **고정 dev 도메인**이다. 노트북에서 도메인을 지정하지 않아도 이 주소가 자동으로 쓰이고, Colab 셀을 다시 실행해도 주소가 그대로였다.
+- 그래서 "Colab 세션마다 주소가 바뀌니 `.env`를 고치고 앱을 재시작하라"는 안내를 문서와 노트북에서 뺐다. 예시 주소도 `ngrok-free.app`에서 `ngrok-free.dev`로 바꿨다.
+- 무료 플랜은 터널을 한 번에 하나만 열 수 있다는 주의 사항을 추가했다.
+- 백엔드 Java 코드에는 ngrok을 쓰는 부분이 없다. ngrok은 노트북 5단계(`pyngrok`, `host_header="rewrite"`)에서만 다루고, 앱은 `OLLAMA_BASE_URL`로 주소만 받는다.
+
+### 개발 스펙 문서 (`docs/dev-spec.md`, 커밋 `273daad`)
+기술 스택과 버전(Java 21, Gradle 9.9.3, Boot 4.2.0, Spring AI 2.1.0, Vue 3.5.47, Vite 6.4.6 등), RAG 파라미터, DB, Colab, 환경 변수, 실행 순서, 알려진 문제를 정리했다.
+
+### EC2 배포 준비 (`docs/deploy-ec2.md`, `deploy/`, 커밋 `a9a1fe1`)
+- **백엔드**: `java -jar`로 실행하면 앱 안의 Tomcat 11이 같이 뜬다. Tomcat을 따로 설치하지 않는다. systemd가 이 명령을 대신 실행하고, 앱이 죽으면 다시 띄우고, 재부팅되면 자동으로 시작한다.
+- **프론트**: `npm run build` 결과를 nginx가 서빙하고, `/api`는 nginx가 8080으로 넘긴다. 화면과 API가 같은 주소라서 CORS 설정이 필요 없다.
+- `deploy/deploy.sh`: `--setup`, `--env`, `--backend`, `--frontend` 옵션. 백엔드를 배포한 뒤 서버에서 앱이 뜰 때까지 기다리고, 실패하면 로그를 보여 준다.
+- EC2는 RDS와 같은 ap-southeast-2에 만들고, RDS 보안 그룹에 EC2 보안 그룹을 추가해야 한다.
+- 실제 EC2에서는 아직 실행해 보지 않았다.
+
+---
+
+## 2026-12-12: 빌드 실패, CORS 오류, thinking 조사
+
+### 빌드 실패: 테스트가 실제 RDS에 접속
+- `./gradlew build`가 기본 테스트 `contextLoads()`에서 실패했다. 이 테스트는 앱 전체를 띄우면서 `.env`의 RDS에 접속하는데, 그때 RDS 연결이 타임아웃됐다(`Connect timed out`). 배포 스크립트가 쓰는 `bootJar`는 테스트를 돌리지 않아서 영향이 없었다.
+- 수정
+  - `RagTestApplicationTests`에 `@Tag("integration")`을 붙이고, `build.gradle`에서 이 태그를 기본으로 제외했다. `./gradlew test -Pintegration`으로 실행하면 포함된다.
+  - DB와 Ollama 없이 도는 단위 테스트 `DocumentIngestionServiceTest`를 추가했다. 긴 문서가 여러 청크로 나뉘고 모두 `source`를 갖는지, 짧은 문서는 청크 1개인지 확인한다.
+- 결과: `./gradlew build` 성공. RDS 연결이 돌아온 뒤 `-Pintegration`으로 3개 테스트 모두 통과.
+- RDS 연결 끊김은 잠깐 뒤 저절로 풀렸다. 공인 IP는 그대로였다.
+
+### 화면에서 질문하면 500
+- 원인: 백엔드(8080)가 꺼져 있었다. RDS 연결이 끊겼을 때 같이 꺼진 것으로 보인다. Vite 프록시는 백엔드에 연결하지 못하면 500을 돌려준다.
+- 백엔드를 다시 켜서 해결했다.
+
+### CORS 오류
+- 원인: 프론트가 5173이 아니라 **5174**에서 떠 있었는데, 백엔드는 `http://localhost:5173`만 허용했다. Vite 프록시를 거쳐도 브라우저의 `Origin` 헤더가 그대로 전달되어 403이 났다.
+- 수정: `CorsConfig`에서 `allowedOrigins`를 `allowedOriginPatterns`로 바꾸고, 기본값을 `http://localhost:[*],http://127.0.0.1:[*]`로 바꿨다. 정확한 주소(`https://rag.example.com`)도 그대로 쓸 수 있다.
+- 확인: 5174와 5173은 허용(200), 다른 도메인은 차단(403). 5174 화면 경로로 "듄의 감독은 누구야?" → "드니 빌뇌브", `sources: ["듄.txt"]`. 다만 응답에 약 148초가 걸렸다.
+
+### thinking 조사: 지금 모델은 생각을 끌 수 없다
+Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinking 전용 모델인 **Qwen3-4B-Thinking-2507**이었다. 같은 질문("17*23은? 숫자만")을 Ollama에 직접 보내 비교했다.
+
+| `think` 값 | 결과 | 시간 |
+|---|---|---|
+| 지정 안 함 (지금 앱) | 생각 과정은 `thinking` 필드로 따로 오고 본문은 깔끔함 | 40.8초 |
+| `true` | 위와 같음 | 19.9초 |
+| `false` | 생각을 멈추지 않음. 영어로 된 생각 과정이 본문에 섞이고, 여는 태그 없이 `</think>`만 나온 뒤 답이 나옴 | 11.1초 |
+
+- 지금 답변에 `<think>`가 안 보이는 건 Spring AI가 본문만 꺼내 쓰기 때문이다. 생각은 매번 하고 있어서 응답이 느리다.
+- 이 모델에서 `false`로 끄면 오히려 본문이 망가지고, 여는 태그가 없어서 프론트의 `splitThinking()`으로도 걸러지지 않는다.
+- Spring AI 2.1.0에서 thinking을 제어하는 방법 (jar에서 확인)
+  - 설정: `spring.ai.ollama.chat.options.think-option=true|false|low|medium|high` (앱에서 직접 돌려 보지는 않음)
+  - 코드: `OllamaChatOptions.builder().disableThinking()` / `enableThinking()` / `thinkLow()` 등
+  - 프롬프트의 `/no_think`: 생각을 켜고 끌 수 있는 예전 Qwen3에서만 됨. Thinking-2507에는 효과 없음
+- **결정**: 코드는 바꾸지 않는다. 답변 모델을 바꿀 때 thinking이 없는 Instruct 계열(예: Qwen3-4B-Instruct-2507)을 고른다.
+
+---
+
 ## 다음 할 일
-1. 답변 모델을 바꿔서 같은 질문으로 다시 테스트 (`.env`의 `OLLAMA_CHAT_MODEL`만 바꾸면 되고, 문서는 다시 넣지 않아도 됨)
+1. 답변 모델을 thinking이 없는 Instruct 계열로 바꿔서 같은 질문으로 다시 테스트 (Ollama 태그 이름 확인 → 노트북 `MODELS`와 `.env`의 `OLLAMA_CHAT_MODEL` 변경. 문서는 다시 넣지 않아도 됨)
 2. 모델을 바꿔도 문서 내용을 쓰지 않으면 `RAG_TEMPLATE`을 "참고 자료 → 질문" 순서로 바꾸기
 3. 문서를 올리기 전에 웹 페이지의 메뉴 텍스트를 정리하는 방법 검토
 4. 빈 질문이 오면 400을 돌려주도록 처리
-5. 답변에 `<think>`가 섞여 나오면 앱에서 thinking 모드 끄기
+5. EC2에 실제로 배포해 보기 (`deploy/deploy.sh --setup`부터)

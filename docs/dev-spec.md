@@ -141,7 +141,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `OLLAMA_CHAT_MODEL` | 백엔드 | qwen3:4b |
 | `OLLAMA_EMBEDDING_MODEL` | 백엔드 | nomic-embed-text |
 | `EMBEDDING_DIMENSIONS` | 백엔드 | 768 |
-| `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:5173 |
+| `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:[\*], http://127.0.0.1:[\*] (포트 와일드카드) |
 | `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |
 
 ---
@@ -174,7 +174,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 전체 연결 (Colab ↔ 백엔드 ↔ 프론트, RDS) | 정상 |
 | 문서 임베딩·검색 | 정상 (`듄.txt`, `sources`에 출처 표시) |
 | 답변 품질 | `qwen3:4b`가 검색된 문서를 무시하고 일반 지식으로 답하거나 틀린 내용을 답함. 답변 모델을 바꿔 다시 테스트할 예정 |
+| 답변 속도 | 설치된 `qwen3:4b`는 thinking 전용인 Qwen3-4B-Thinking-2507이라 매번 생각 과정을 거쳐 느림 (생각을 끌 수 없음). Instruct 버전으로 바꾸는 것을 검토 중 |
 | 빈 질문 처리 | `{}`를 보내면 400이 아니라 500 에러 |
 | 업로드 형식 | `.txt`, `.md`만 지원 (UTF-8) |
-| 테스트 코드 | 기본 `RagTestApplicationTests`만 있음 |
+| 테스트 코드 | 단위 테스트 `DocumentIngestionServiceTest`(DB·Ollama 불필요). 앱 전체를 띄우는 `RagTestApplicationTests`는 `@Tag("integration")`이라 `./gradlew test -Pintegration`일 때만 실행 |
 | 배포 | 아직 안 함 (로컬 실행만) |

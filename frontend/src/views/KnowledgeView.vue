@@ -1,0 +1,218 @@
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { addDocument, deleteDocument, getDocument, listDocuments, uploadDocument } from '../api'
+import Icon from '../components/Icon.vue'
+import { settings } from '../stores/settings'
+import { formatDateTime, toast } from '../utils'
+
+// 지식(문서) 관리: 목록, 파일 업로드(끌어다 놓기), 텍스트 붙여넣기, 청크 보기, 삭제(관리자)
+defineProps({ sidebarOpen: Boolean })
+const emit = defineEmits(['toggle-sidebar'])
+
+const route = useRoute()
+const router = useRouter()
+
+const docs = ref([])
+const loading = ref(true)
+const error = ref('')
+const query = ref('')
+const dragging = ref(false)
+const uploading = ref(false)
+const fileInput = ref(null)
+
+const textOpen = ref(false)
+const textName = ref('')
+const textBody = ref('')
+
+const selected = ref(null) // { doc, chunks }
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return q ? docs.value.filter((d) => d.source.normalize('NFC').toLowerCase().includes(q)) : docs.value
+})
+const totalChunks = computed(() => docs.value.reduce((n, d) => n + d.chunks, 0))
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    docs.value = await listDocuments()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function uploadFiles(files) {
+  const list = [...files].filter((f) => /\.(txt|md)$/i.test(f.name))
+  if (!list.length) {
+    toast('.txt 또는 .md 파일만 올릴 수 있습니다', 'error')
+    return
+  }
+  uploading.value = true
+  try {
+    for (const f of list) {
+      const res = await uploadDocument(f)
+      toast(`"${res.source}" 등록 완료 (${res.chunks}개 청크)`)
+    }
+    await load()
+  } catch (e) {
+    toast(`등록 실패: ${e.message}`, 'error')
+  } finally {
+    uploading.value = false
+  }
+}
+
+function onDrop(e) {
+  dragging.value = false
+  uploadFiles(e.dataTransfer.files)
+}
+
+function onPick(e) {
+  uploadFiles(e.target.files)
+  e.target.value = ''
+}
+
+async function addText() {
+  if (!textBody.value.trim()) return
+  uploading.value = true
+  try {
+    const res = await addDocument(textName.value.trim() || '메모', textBody.value)
+    toast(`"${res.source}" 등록 완료 (${res.chunks}개 청크)`)
+    textOpen.value = false
+    textName.value = ''
+    textBody.value = ''
+    await load()
+  } catch (e) {
+    toast(`등록 실패: ${e.message}`, 'error')
+  } finally {
+    uploading.value = false
+  }
+}
+
+function open(doc) {
+  router.replace({ query: { doc: doc.id } })
+}
+
+async function openDoc(id) {
+  if (!id) {
+    selected.value = null
+    return
+  }
+  try {
+    const chunks = await getDocument(id)
+    const doc = docs.value.find((d) => d.id === id) ?? { id, source: '문서', chunks: chunks.length }
+    selected.value = { doc, chunks }
+  } catch (e) {
+    toast(`문서를 열 수 없습니다: ${e.message}`, 'error')
+    router.replace({ query: {} })
+  }
+}
+
+// ?doc=<id> 로 들어오면 그 문서를 연다 (채팅의 "문서 전체 보기")
+watch(() => route.query.doc, openDoc)
+
+async function remove(doc) {
+  if (!settings.adminToken) {
+    toast('삭제하려면 설정 → 관리자에서 관리자 토큰을 입력하세요', 'error')
+    return
+  }
+  if (!confirm(`"${doc.source}" 문서(청크 ${doc.chunks}개)를 삭제할까요? 되돌릴 수 없습니다.`)) return
+  try {
+    const res = await deleteDocument(doc.id, settings.adminToken)
+    toast(`삭제했습니다 (${res.deletedChunks}개 청크)`)
+    if (route.query.doc === doc.id) router.replace({ query: {} })
+    await load()
+  } catch (e) {
+    toast(e.status === 401 ? '관리자 토큰이 맞지 않습니다' : `삭제 실패: ${e.message}`, 'error')
+  }
+}
+
+onMounted(async () => {
+  await load()
+  if (route.query.doc) openDoc(route.query.doc)
+})
+</script>
+
+<template>
+  <div class="page">
+    <header class="topbar">
+      <button v-if="!sidebarOpen" class="icon-btn" title="사이드바 열기" @click="emit('toggle-sidebar')"><Icon name="sidebar" /></button>
+      <h1 class="page-title"><Icon name="book" /> 지식</h1>
+      <div class="topbar-spacer" />
+      <button class="btn" @click="textOpen = !textOpen"><Icon name="edit" :size="15" /> 텍스트로 추가</button>
+      <button class="btn primary" :disabled="uploading" @click="fileInput.click()"><Icon name="upload" :size="15" /> 파일 올리기</button>
+      <input ref="fileInput" type="file" accept=".txt,.md" multiple hidden @change="onPick" />
+    </header>
+
+    <div class="page-body">
+      <p class="page-desc">
+        여기에 등록한 문서는 모든 대화에서 검색되어 답변의 근거로 쓰입니다.
+        문서는 약 500토큰 단위의 청크로 나뉘어 저장됩니다. 지금 {{ docs.length }}개 문서, {{ totalChunks }}개 청크가 있습니다.
+      </p>
+
+      <div v-if="textOpen" class="card text-form">
+        <input v-model="textName" placeholder="문서 이름 (예: 회사 규정)" />
+        <textarea v-model="textBody" rows="8" placeholder="참고할 내용을 붙여 넣으세요" />
+        <div class="inline end">
+          <button class="btn ghost" @click="textOpen = false">취소</button>
+          <button class="btn primary" :disabled="!textBody.trim() || uploading" @click="addText">등록</button>
+        </div>
+      </div>
+
+      <div
+        class="dropzone"
+        :class="{ dragging }"
+        @dragover.prevent="dragging = true"
+        @dragleave.prevent="dragging = false"
+        @drop.prevent="onDrop"
+        @click="fileInput.click()"
+      >
+        <Icon name="upload" :size="22" />
+        <span>{{ uploading ? '등록하는 중…' : '.txt / .md 파일을 여기에 끌어다 놓거나 클릭해서 고르세요' }}</span>
+      </div>
+
+      <div class="list-toolbar">
+        <div class="search-box">
+          <Icon name="search" :size="15" />
+          <input v-model="query" placeholder="문서 이름 검색" />
+        </div>
+        <button class="icon-btn" title="새로고침" @click="load"><Icon name="refresh" :size="16" /></button>
+      </div>
+
+      <p v-if="error" class="error-box"><Icon name="alert" :size="15" /> {{ error }}</p>
+      <p v-else-if="loading" class="hint">불러오는 중…</p>
+      <p v-else-if="!filtered.length" class="hint">등록된 문서가 없습니다.</p>
+
+      <div v-else class="doc-list">
+        <div v-for="d in filtered" :key="d.id" class="doc-row" :class="{ active: selected?.doc.id === d.id }" @click="open(d)">
+          <Icon name="file" :size="18" />
+          <div class="doc-main">
+            <strong>{{ d.source }}</strong>
+            <span class="meta">청크 {{ d.chunks }}개 · {{ d.chars.toLocaleString() }}자 · {{ formatDateTime(d.uploadedAt) }}</span>
+          </div>
+          <button class="icon-btn danger" title="삭제 (관리자)" @click.stop="remove(d)"><Icon name="trash" :size="16" /></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 청크 보기 -->
+    <div v-if="selected" class="modal-backdrop" @click.self="router.replace({ query: {} })">
+      <div class="modal sources-modal" role="dialog" :aria-label="selected.doc.source">
+        <header class="modal-head">
+          <h2><Icon name="file" :size="18" /> {{ selected.doc.source }}</h2>
+          <button class="icon-btn" title="닫기" @click="router.replace({ query: {} })"><Icon name="close" /></button>
+        </header>
+        <div class="modal-body">
+          <p class="hint">청크 {{ selected.chunks.length }}개. 청크끼리 약 50토큰씩 겹쳐 있어서 경계 부분이 두 번 나올 수 있습니다.</p>
+          <article v-for="c in selected.chunks" :key="c.id" class="chunk">
+            <div class="chunk-head"><span>청크 #{{ c.index ?? '?' }}</span><span class="meta">{{ c.content.length }}자</span></div>
+            <pre>{{ c.content }}</pre>
+          </article>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

@@ -98,5 +98,6 @@ function clear() {
       />
       <button type="submit" :disabled="loading || !question.trim()">전송</button>
     </form>
+    <p class="notice">질문과 답변, 접속 IP는 서비스 개선을 위해 저장됩니다. 개인정보는 입력하지 마세요.</p>
   </section>
 </template>

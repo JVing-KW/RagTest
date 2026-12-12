@@ -21,7 +21,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 | 구성 요소 | 실행 위치 | 역할 |
 |---|---|---|
-| 프론트엔드 | 로컬 (`npm run dev`) | 문서 등록, 질문/답변 화면 |
+| 프론트엔드 | 로컬 (`npm run dev`) / EC2 nginx | 사이드바 대화 목록, 스트리밍 채팅, 지식(문서) 관리, 질문 기록, 설정 |
 | 백엔드 | 로컬 (IntelliJ 또는 `./gradlew bootRun`) | REST API, 문서 분할·임베딩·검색, LLM 호출 |
 | LLM 서버 | Google Colab (T4 GPU) | Ollama로 답변 모델과 임베딩 모델 제공 |
 | 터널 | Colab → ngrok | Colab의 Ollama를 고정 공개 주소(`*.ngrok-free.dev`)로 노출 |
@@ -57,11 +57,15 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 |---|---|
 | `config/RagConfig.java` | `ChatClient` 빈, 시스템 프롬프트, RAG 템플릿, 검색 조건 |
 | `config/RagProperties.java` | `rag.top-k`, `rag.similarity-threshold` 바인딩 |
-| `config/CorsConfig.java` | `/api/**` CORS 허용 |
+| `config/CorsConfig.java` | `/api/**` CORS 허용 (GET, POST, DELETE) |
+| `config/AdminAuth.java` | 관리자 토큰 확인 |
 | `service/DocumentIngestionService.java` | 청크 분할 → 임베딩 → 저장 |
 | `service/RagService.java` | 질문 → 답변 + 출처, `chat_log` 저장 (실패도 기록) |
 | `chat/ChatLog.java`, `chat/ChatLogRepository.java` | 질문 기록 엔티티와 저장소 |
-| `controller/RagController.java` | REST 엔드포인트, 빈 질문 400, 사용자 IP 추출 |
+| `controller/RagController.java` | 질문 (`/api/chat`, `/api/chat/stream`), 빈 질문 400, 사용자 IP 추출 |
+| `controller/DocumentController.java` | 문서 등록·목록·청크·삭제 |
+| `controller/ModelController.java` | Ollama 모델 목록 |
+| `service/DocumentQueryService.java` | 문서 단위 조회·삭제 (JdbcTemplate) |
 | `controller/ChatLogController.java` | 질문 기록 조회 (`X-Admin-Token` 필요) |
 
 ### API
@@ -69,7 +73,11 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 |---|---|---|---|
 | POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "chunks"}` |
 | POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
-| POST | `/api/chat` | `{"question"}` | `{"answer", "sources"}` (`chat_log`에 저장) |
+| POST | `/api/chat` | `{"question", "model"?, "messages"?}` | `{"answer", "sources"}` (`chat_log`에 저장) |
+| POST | `/api/chat/stream` | 위와 같음 | SSE: `meta`, `sources`, `thinking`, `delta`, `done`, `error` |
+| GET | `/api/models` | - | 모델 목록과 기본 모델 |
+| GET | `/api/documents`, `/api/documents/{id}` | - | 문서 목록, 문서 청크 |
+| DELETE | `/api/documents/{id}` | 헤더 `X-Admin-Token` | 문서 삭제 |
 | GET | `/api/chats?page&size` | 헤더 `X-Admin-Token` | 저장된 질문 목록 (최신순) |
 
 ---
@@ -123,13 +131,14 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 | 항목 | 버전 / 값 |
 |---|---|
-| 프레임워크 | Vue 3.5.47 |
+| 프레임워크 | Vue 3.5.47, vue-router 4.6, marked 15, DOMPurify 3.5 |
 | 빌드 도구 | Vite 6.4.6, `@vitejs/plugin-vue` 5.2.4 |
 | 로컬 Node / npm | v23.6.1 / 11.11.0 |
 | 개발 서버 | 5173, `/api` → `localhost:8080` 프록시 |
 | 배포 시 백엔드 주소 | `VITE_API_BASE_URL` (`frontend/.env.production`, 빌드할 때 코드에 들어감) |
-| 화면 | `DocumentPanel.vue` (문서 등록), `ChatPanel.vue` (질문/답변) |
-| 기타 | Qwen3 `<think>` 출력은 `api.js`의 `splitThinking()`으로 분리해 접어서 표시 |
+| 화면 | 사이드바(새 채팅, 검색, 날짜별 대화, 고정·이름 바꾸기·삭제) + 채팅(`/`, `/c/:id`) / 지식(`/knowledge`) / 질문 기록(`/admin/logs`), 라이트·다크 테마 |
+| 대화 저장 | 브라우저 localStorage (기기마다 따로). 서버에는 질문 한 건씩 `chat_log`로 따로 저장 |
+| 기타 | 답변은 SSE로 글자 단위 표시. 생각 과정은 접어서 표시. 출처 칩을 누르면 검색된 청크와 관련도 표시 |
 
 ---
 

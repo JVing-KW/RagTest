@@ -34,25 +34,44 @@ RagTest/
 │   ├── config/
 │   │   ├── RagConfig.java               # ChatClient + QuestionAnswerAdvisor + 프롬프트 템플릿
 │   │   ├── RagProperties.java           # rag.top-k, rag.similarity-threshold 바인딩
-│   │   └── CorsConfig.java              # 프론트엔드 도메인 허용 (/api/**)
+│   │   ├── CorsConfig.java              # 프론트엔드 도메인 허용 (/api/**)
+│   │   └── AdminAuth.java               # X-Admin-Token 확인 (질문 기록 조회, 문서 삭제)
 │   ├── service/
-│   │   ├── DocumentIngestionService.java  # 청크 분할 + 벡터 저장 (문서 등록)
-│   │   └── RagService.java                # 질문 → 답변 + 출처 추출, chat_log 저장
+│   │   ├── DocumentIngestionService.java  # 청크 분할 + 벡터 저장 (문서 등록, 이름 NFC 정규화)
+│   │   ├── DocumentQueryService.java      # 문서 목록·청크 조회·삭제 (JdbcTemplate)
+│   │   ├── ChatCommand.java               # 질문 + 모델 + 이전 대화
+│   │   └── RagService.java                # 질문 → 답변(일반/스트리밍) + 출처, chat_log 저장
 │   ├── chat/
 │   │   ├── ChatLog.java                 # 질문 기록 엔티티 (chat_log 테이블)
 │   │   └── ChatLogRepository.java
 │   └── controller/
-│       ├── RagController.java           # REST API (/api/documents, /api/chat)
+│       ├── RagController.java           # 질문 (/api/chat, /api/chat/stream)
+│       ├── DocumentController.java      # 문서 (/api/documents)
+│       ├── ModelController.java         # 모델 목록 (/api/models)
 │       └── ChatLogController.java       # 질문 기록 조회 (/api/chats, 관리자 토큰 필요)
 ├── colab/
 │   └── ollama_server.ipynb              # Colab에서 Ollama + ngrok 띄우는 노트북
 ├── frontend/
 │   ├── .env.example                     # VITE_API_BASE_URL (배포 시 백엔드 주소)
 │   └── src/
-│       ├── api.js                       # 백엔드 호출 + Qwen3 <think> 분리
+│       ├── api.js                       # 백엔드 호출, SSE 스트림 파싱, <think> 분리
+│       ├── router.js                    # / , /c/:id(대화), /knowledge(지식), /admin/logs(질문 기록)
+│       ├── utils.js                     # 복사(HTTP 환경 대비), 토스트, 날짜 형식
+│       ├── stores/
+│       │   ├── chats.js                 # 대화 목록 (브라우저 localStorage), 진행 중인 답변
+│       │   └── settings.js              # 테마, 모델, 관리자 토큰, 생각 과정 표시
+│       ├── views/
+│       │   ├── ChatView.vue             # 시작 화면 + 대화 (스트리밍, 중지, 다시 생성, 수정)
+│       │   ├── KnowledgeView.vue        # 문서 목록·업로드·청크 보기·삭제
+│       │   └── AdminLogsView.vue        # 서버 질문 기록 (관리자)
 │       └── components/
-│           ├── ChatPanel.vue            # 질문/답변 UI
-│           └── DocumentPanel.vue        # 문서 등록/업로드 UI
+│           ├── Sidebar.vue              # 새 채팅, 검색, 날짜별 대화 목록, 고정·이름 바꾸기·삭제
+│           ├── ModelSelector.vue        # 상단 모델 선택
+│           ├── ChatMessage.vue          # 메시지 (마크다운, 생각 과정, 출처, 복사)
+│           ├── MessageInput.vue         # 입력창 (+ 문서 바로 등록)
+│           ├── Markdown.vue             # marked + DOMPurify
+│           ├── SettingsModal.vue        # 설정 (일반, 대화, 관리자)
+│           └── Icon.vue                 # 인라인 SVG 아이콘
 └── docs/
     ├── colab-ollama.md                  # Colab Ollama 실행 가이드
     ├── work-log.md                      # 작업 기록
@@ -123,7 +142,10 @@ dependencyManagement {
 ```jsonc
 {
   "dependencies": {
-    "vue": "^3.5.0"               // UI 프레임워크
+    "vue": "^3.5.0",              // UI 프레임워크
+    "vue-router": "^4.6.5",       // 화면 주소 (/c/:id, /knowledge, /admin/logs)
+    "marked": "^15.0.12",         // 답변 마크다운 → HTML
+    "dompurify": "^3.5.1"         // 모델 출력 HTML 정리 (XSS 방지)
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.0", // Vite에서 .vue 파일 처리
@@ -253,7 +275,12 @@ response.context().getOrDefault(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, List.
 |---|---|---|---|
 | POST | `/api/documents` | `{"source": "메모", "content": "..."}` | `{"source", "chunks"}` |
 | POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
-| POST | `/api/chat` | `{"question": "..."}` (비어 있으면 400) | `{"answer", "sources": [...]}`. 질문과 답변은 `chat_log`에 저장 |
+| POST | `/api/chat` | `{"question", "model"?, "messages"?: [{"role","content"}]}` (질문이 비면 400) | `{"answer", "sources": [...]}`. 질문과 답변은 `chat_log`에 저장 |
+| POST | `/api/chat/stream` | 위와 같음 | SSE 이벤트 `meta`, `sources`, `thinking`, `delta`, `done`, `error`. 연결을 끊으면 "사용자가 중지함"으로 기록 |
+| GET | `/api/models` | - | `{"default", "models": [{name, size, parameterSize, family}]}` (임베딩 모델 제외) |
+| GET | `/api/documents` | - | `[{id, source, chunks, chars, uploadedAt}]` (id = `parent_document_id`) |
+| GET | `/api/documents/{id}` | - | 문서의 청크 `[{id, index, content}]` |
+| DELETE | `/api/documents/{id}` | 헤더 `X-Admin-Token` | `{"id", "deletedChunks"}` |
 | GET | `/api/chats?page=0&size=20` | 헤더 `X-Admin-Token: <ADMIN_TOKEN>` | `{"total", "page", "items": [...]}` (최신순). 토큰이 틀리면 401, `ADMIN_TOKEN`이 비어 있으면 404 |
 
 ---
@@ -262,6 +289,8 @@ response.context().getOrDefault(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, List.
 
 - **임베딩 모델 변경** → `EMBEDDING_DIMENSIONS`도 맞추고, 기존 `vector_store` 테이블을 삭제한 뒤 문서를 다시 등록해야 한다 (차원이 다르면 저장/검색 실패, 같아도 벡터 공간이 달라 검색 결과가 엉망이 됨).
 - **답변 모델 변경** → `OLLAMA_CHAT_MODEL`만 바꾸면 된다. 단, Colab에서 `ollama pull` 해 두어야 한다 (`pull-model-strategy=never`).
-- **Qwen3 `<think>` 출력** → 답변에 사고 과정이 섞여 나오며, 프론트 `api.js`의 `splitThinking()`이 분리해 보여 준다.
+- **Qwen3 생각 과정** → 스트리밍에서는 Ollama가 생각 과정을 따로 보내고 백엔드가 `thinking` 이벤트로 넘긴다. 화면에서 "생각 과정"으로 접어서 보여 준다 (설정에서 끌 수 있음).
+- **이어지는 질문** → 문서 검색은 이번 질문만으로 하므로, "그 회사 대표는?" 같은 질문도 맞는 문서를 찾도록 직전 질문을 붙여서 검색한다 (`RagService.withPreviousQuestion`). 모델에는 최근 대화 10개를 같이 보낸다.
+- **스트리밍이 한 번에 몰려 나옴** → nginx `proxy_buffering off`(`deploy/nginx-ragtest.conf`)와 `spring.mvc.async.request-timeout=300s`를 확인한다. nginx 설정을 바꿨으면 `deploy/deploy.sh --setup`을 다시 실행한다.
 - **sources가 비어 있음** → 등록된 문서가 없거나, 유사도가 `rag.similarity-threshold` 미만이다. 임계값을 낮춰 볼 수 있다.
 - **`/api/chat` 500** → 먼저 `curl -H "ngrok-skip-browser-warning: 1" $OLLAMA_BASE_URL/api/tags` 확인. `ERR_NGROK_8012`면 Colab에서 `ollama serve`가 죽은 것이므로 셀을 다시 실행한다.

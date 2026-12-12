@@ -291,6 +291,49 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 
 ---
 
+## 2026-12-12: Open WebUI 스타일로 화면·기능 개편
+
+### 참고한 것
+바탕화면의 `open-webui-main`(Svelte + Python)을 읽고 화면 구성과 기능을 참고했다. 코드는 Svelte라서 가져다 쓸 수 없고, Vue로 새로 작성했다. Open WebUI 라이선스는 "Open WebUI" 이름과 로고를 바꾸거나 지우는 것을 제한하므로, **이름·로고·코드는 쓰지 않고** 레이아웃과 기능만 참고했다.
+
+### 화면 (`frontend/`)
+| 영역 | 내용 |
+|---|---|
+| 사이드바 | 새 채팅, 대화 검색(제목·내용), 날짜별 묶음(고정됨/오늘/어제/지난 7일/지난 30일/월별), 고정·이름 바꾸기(더블클릭)·삭제, 지식·질문 기록·설정 메뉴. Ctrl/Cmd+Shift+S로 열고 닫기. 좁은 화면에서는 덮개 형태 |
+| 상단 | 모델 선택 (Colab Ollama 모델 목록, 임베딩 모델 제외) |
+| 시작 화면 | "무엇을 도와드릴까요?", 가운데 입력창, 등록 문서로 만든 추천 질문 |
+| 채팅 | 답변을 글자 단위로 표시(SSE), 중지, 마지막 답변 다시 생성, 내 질문 수정 후 다시 보내기, 복사(HTTP 환경 대비), 마크다운·코드 블록(복사 버튼), 생각 과정 접기, "일반 지식"/"문서 근거" 배지, 출처 칩(누르면 검색된 청크와 관련도), 응답 시간 |
+| 입력창 | 자동 높이, Enter 전송, Shift+Enter 줄바꿈, 한글 조합 중 Enter 무시, + 버튼으로 문서 바로 등록 |
+| 지식 | 문서 목록(청크 수, 글자 수, 등록 시각), 끌어다 놓기 업로드, 텍스트로 추가, 청크 보기, 삭제(관리자 토큰) |
+| 질문 기록 | 서버 `chat_log` 목록, 펼치면 답변·출처·에러, 페이지 나누기 (관리자 토큰) |
+| 설정 | 테마(라이트/다크/시스템), 생각 과정 표시, 모든 대화 지우기, 관리자 토큰 |
+
+- **대화 목록은 브라우저 localStorage에 저장**한다. 로그인 기능이 없어서 서버에 대화를 두면 누구나 남의 대화를 볼 수 있기 때문이다. 서버에는 지금처럼 질문 한 건씩 `chat_log`로 남는다.
+- 추가 라이브러리: `vue-router`, `marked`, `dompurify`. 모델 출력에 HTML이 섞일 수 있어서 DOMPurify로 정리한다.
+- 기존 `ChatPanel.vue`, `DocumentPanel.vue`는 지웠다.
+
+### 백엔드
+- `POST /api/chat/stream` (SSE): `meta` → `sources` → `thinking`/`delta` 반복 → `done` 순서로 보낸다. 끊기면 받은 데까지 "사용자가 중지함"으로 기록한다.
+- `/api/chat`, `/api/chat/stream`이 `model`과 `messages`(이전 대화)를 받는다. 최근 10턴까지 모델에 보낸다.
+- **이어지는 질문의 문서 검색**: QuestionAnswerAdvisor는 이번 질문만으로 검색한다. 그래서 "그 회사 대표는?"이 `pcn.txt` 대신 `듄.txt`를 찾았다. 직전 질문을 붙여서 검색하게 바꾼 뒤에는 `pcn.txt`를 찾고 "송광헌"이라고 맞게 답했다.
+- `GET /api/models`, `GET /api/documents`, `GET /api/documents/{id}`, `DELETE /api/documents/{id}`(관리자) 추가. 문서 API는 `DocumentController`로 옮겼고, 기존 등록 경로는 그대로다.
+- `AdminAuth`: 관리자 토큰 확인을 한곳으로 모았다.
+- `chat_log`에 `model` 컬럼을 추가했다(자동 추가). 실패하거나 중지된 요청도 받은 데까지의 답변을 남긴다.
+- 업로드 문서 이름을 NFC로 정규화하고 `uploaded_at`을 기록한다. 기존 `듄.txt`는 NFD 그대로라 등록 시각이 비어 있다.
+- `spring.mvc.async.request-timeout=300s`: Tomcat 기본 30초면 긴 스트리밍 답변이 끊긴다.
+- nginx `/api/`에 `proxy_buffering off`를 추가했다. 이게 없으면 스트리밍이 끝날 때 한 번에 몰려 나온다. **서버에 반영하려면 `deploy/deploy.sh --setup`을 다시 실행해야 한다.**
+- CORS에 DELETE를 허용했다.
+
+### 그대로 둔 것
+`application.properties`의 DB, pgvector, Ollama, RAG, CORS, `ADMIN_TOKEN` 설정, `.env` 구조, `VITE_API_BASE_URL`과 Vite `/api` 프록시, 배포 스크립트 사용법.
+
+### 확인
+- Vite에서 모든 모듈 컴파일, `npm run build` 성공. 단위 테스트와 통합 테스트 3개 통과.
+- 실제 `api.js`의 스트림 파서로 Vite 프록시를 거쳐 테스트: 10.2초에 출처와 생각 과정이 시작되고, 21.1초에 답변이 시작되고, 22.3초에 완료. 중지(AbortError)하면 서버에 "사용자가 중지함"으로 기록됨.
+- 브라우저 도구가 없어서 화면은 직접 보지 못했다.
+
+---
+
 ## 다음 할 일
 1. 답변 모델을 thinking이 없는 Instruct 계열로 바꿔서 같은 질문으로 다시 테스트 (Ollama 태그 이름 확인 → 노트북 `MODELS`와 `.env`의 `OLLAMA_CHAT_MODEL` 변경. 문서는 다시 넣지 않아도 됨. EC2도 `deploy/deploy.sh --env` 후 `--backend`)
 2. 모델을 바꿔도 문서 내용을 쓰지 않으면 `RAG_TEMPLATE`을 "참고 자료 → 질문" 순서로 바꾸기

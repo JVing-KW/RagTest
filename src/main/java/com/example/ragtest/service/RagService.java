@@ -1,60 +1,224 @@
 package com.example.ragtest.service;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.ChatClientResponse;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.ollama.api.OllamaChatOptions;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.example.ragtest.chat.ChatLog;
 import com.example.ragtest.chat.ChatLogRepository;
 
-import lombok.RequiredArgsConstructor;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 @Service
-@RequiredArgsConstructor
 public class RagService {
 
     private static final Logger log = LoggerFactory.getLogger(RagService.class);
 
+    /** 이전 대화는 최근 것만 보낸다 (작은 모델의 컨텍스트와 응답 속도를 고려) */
+    private static final int MAX_HISTORY_TURNS = 10;
+    private static final int MAX_TURN_CHARS = 4000;
+    private static final Pattern MODEL_NAME = Pattern.compile("[A-Za-z0-9._:/-]{1,100}");
+    private static final Pattern THINK_BLOCK = Pattern.compile("(?s)<think>.*?</think>");
+
     private final ChatClient ragChatClient;
     private final ChatLogRepository chatLogRepository;
+    private final String defaultModel;
+
+    public RagService(ChatClient ragChatClient, ChatLogRepository chatLogRepository,
+                      @Value("${spring.ai.ollama.chat.options.model}") String defaultModel) {
+        this.ragChatClient = ragChatClient;
+        this.chatLogRepository = chatLogRepository;
+        this.defaultModel = defaultModel;
+    }
+
+    // ------------------------------------------------------------------ 한 번에 응답 (POST /api/chat)
 
     /** 질문에 답하고, 성공이든 실패든 chat_log 에 기록한다. */
-    public Answer ask(String question, String clientIp) {
+    public Answer ask(ChatCommand cmd) {
+        String model = resolveModel(cmd.model());
         long started = System.currentTimeMillis();
         try {
-            Answer answer = generate(question);
-            save(ChatLog.success(question, answer.answer(), answer.sources(), elapsed(started), clientIp));
-            return answer;
+            ChatClientResponse response = prompt(cmd, model).call().chatClientResponse();
+            String answer = response.chatResponse() == null ? ""
+                    : response.chatResponse().getResult().getOutput().getText();
+            List<String> sources = sourceNames(retrievedDocuments(response));
+            save(ChatLog.success(model, cmd.question(), answer, sources, elapsed(started), cmd.clientIp()));
+            return new Answer(answer, sources);
         } catch (RuntimeException e) {
-            save(ChatLog.failure(question, e.getClass().getSimpleName() + ": " + e.getMessage(), elapsed(started), clientIp));
+            save(ChatLog.failure(model, cmd.question(), null, describe(e), elapsed(started), cmd.clientIp()));
             throw e;
         }
     }
 
-    private Answer generate(String question) {
-        ChatClientResponse response = ragChatClient.prompt()
-                .user(question)
-                .call()
-                .chatClientResponse();
+    // ------------------------------------------------------------------ 스트리밍 (POST /api/chat/stream)
 
-        String answer = response.chatResponse() == null ? ""
-                : response.chatResponse().getResult().getOutput().getText();
+    /**
+     * 답변을 글자가 생성되는 대로 SSE 로 보낸다. 이벤트 종류:
+     * <ul>
+     *   <li>{@code meta}     {model}</li>
+     *   <li>{@code sources}  검색된 청크 목록 (한 번)</li>
+     *   <li>{@code thinking} 모델의 생각 과정 조각 (thinking 모델일 때)</li>
+     *   <li>{@code delta}    답변 조각</li>
+     *   <li>{@code done}     {elapsedMs}</li>
+     *   <li>{@code error}    {message}</li>
+     * </ul>
+     * 사용자가 중지하면(연결 끊김) 받은 데까지를 "중지됨"으로 기록한다.
+     */
+    public Flux<ServerSentEvent<Object>> stream(ChatCommand cmd) {
+        String model = resolveModel(cmd.model());
+        long started = System.currentTimeMillis();
+        StringBuilder answer = new StringBuilder();
+        List<SourceChunk> sources = new ArrayList<>();
+        AtomicBoolean sourcesSent = new AtomicBoolean(false);
+        AtomicBoolean recorded = new AtomicBoolean(false);
 
-        @SuppressWarnings("unchecked")
-        List<Document> docs = (List<Document>) response.context()
-                .getOrDefault(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, List.of());
-        List<String> sources = docs.stream()
+        Flux<ServerSentEvent<Object>> body = prompt(cmd, model).stream().chatClientResponse()
+                .concatMap(response -> {
+                    List<ServerSentEvent<Object>> events = new ArrayList<>(2);
+                    if (!sourcesSent.get()) {
+                        List<Document> docs = retrievedDocuments(response);
+                        if (docs != null) {
+                            sourcesSent.set(true);
+                            docs.stream().map(SourceChunk::from).forEach(sources::add);
+                            events.add(event("sources", sources));
+                        }
+                    }
+                    if (response.chatResponse() != null && response.chatResponse().getResult() != null) {
+                        AssistantMessage out = response.chatResponse().getResult().getOutput();
+                        Object thinking = out.getMetadata().get("thinking");
+                        if (thinking instanceof String t && !t.isEmpty()) {
+                            events.add(event("thinking", Map.of("text", t)));
+                        }
+                        String text = out.getText();
+                        if (text != null && !text.isEmpty()) {
+                            answer.append(text);
+                            events.add(event("delta", Map.of("text", text)));
+                        }
+                    }
+                    return Flux.fromIterable(events);
+                })
+                .concatWith(Mono.defer(() -> {
+                    long ms = elapsed(started);
+                    return record(recorded, ChatLog.success(model, cmd.question(), answer.toString(),
+                            sourceNamesOf(sources), ms, cmd.clientIp()))
+                            .thenReturn(event("done", Map.of("elapsedMs", ms)));
+                }))
+                .onErrorResume(e -> {
+                    log.warn("스트리밍 답변 실패: {}", describe(e));
+                    return record(recorded, ChatLog.failure(model, cmd.question(), answer.toString(), describe(e),
+                            elapsed(started), cmd.clientIp()))
+                            .thenReturn(event("error", Map.of("message", describe(e))));
+                })
+                .doOnCancel(() -> record(recorded, ChatLog.failure(model, cmd.question(), answer.toString(),
+                        "사용자가 중지함", elapsed(started), cmd.clientIp())).subscribe());
+
+        return Flux.concat(Flux.just(event("meta", Map.of("model", model))), body);
+    }
+
+    // ------------------------------------------------------------------ 공통
+
+    private ChatClient.ChatClientRequestSpec prompt(ChatCommand cmd, String model) {
+        return ragChatClient.prompt()
+                .options(OllamaChatOptions.builder().model(model))
+                .messages(historyMessages(cmd.history()))
+                .user(withPreviousQuestion(cmd));
+    }
+
+    /**
+     * QuestionAnswerAdvisor 는 이번 사용자 메시지만으로 문서를 검색한다.
+     * "그 회사 대표는?"처럼 앞 질문을 가리키는 후속 질문도 맞는 문서를 찾도록 직전 질문을 함께 붙인다.
+     */
+    private static String withPreviousQuestion(ChatCommand cmd) {
+        List<ChatCommand.Turn> history = cmd.history();
+        for (int i = history.size() - 1; i >= 0; i--) {
+            ChatCommand.Turn turn = history.get(i);
+            if (turn != null && "user".equals(turn.role()) && turn.content() != null && !turn.content().isBlank()) {
+                String previous = turn.content().strip();
+                if (previous.length() > 300) {
+                    previous = previous.substring(0, 300);
+                }
+                return cmd.question() + "\n\n(직전 질문: " + previous + ")";
+            }
+        }
+        return cmd.question();
+    }
+
+    private String resolveModel(String requested) {
+        if (requested == null || requested.isBlank()) {
+            return defaultModel;
+        }
+        if (!MODEL_NAME.matcher(requested).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "모델 이름이 올바르지 않습니다");
+        }
+        return requested;
+    }
+
+    /** 화면이 보낸 이전 대화를 모델 메시지로 바꾼다. 최근 턴만, <think> 는 빼고. */
+    private static List<Message> historyMessages(List<ChatCommand.Turn> history) {
+        List<ChatCommand.Turn> recent = history.subList(Math.max(0, history.size() - MAX_HISTORY_TURNS), history.size());
+        List<Message> messages = new ArrayList<>();
+        for (ChatCommand.Turn turn : recent) {
+            if (turn == null || turn.content() == null || turn.content().isBlank()) {
+                continue;
+            }
+            String content = THINK_BLOCK.matcher(turn.content()).replaceAll("").strip();
+            if (content.length() > MAX_TURN_CHARS) {
+                content = content.substring(0, MAX_TURN_CHARS);
+            }
+            if ("assistant".equals(turn.role())) {
+                messages.add(new AssistantMessage(content));
+            } else if ("user".equals(turn.role())) {
+                messages.add(new UserMessage(content));
+            }
+        }
+        return messages;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Document> retrievedDocuments(ChatClientResponse response) {
+        return (List<Document>) response.context().get(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS);
+    }
+
+    private static List<String> sourceNames(List<Document> docs) {
+        if (docs == null) {
+            return List.of();
+        }
+        return docs.stream()
                 .map(d -> String.valueOf(d.getMetadata().getOrDefault("source", "unknown")))
                 .distinct()
                 .toList();
+    }
 
-        return new Answer(answer, sources);
+    private static List<String> sourceNamesOf(List<SourceChunk> chunks) {
+        return chunks.stream().map(SourceChunk::source).distinct().toList();
+    }
+
+    /** 한 요청은 한 번만 기록한다 (완료·실패·중지 중 먼저 온 것). DB 저장은 별도 스레드에서. */
+    private Mono<Void> record(AtomicBoolean recorded, ChatLog chatLog) {
+        if (!recorded.compareAndSet(false, true)) {
+            return Mono.empty();
+        }
+        return Mono.fromRunnable(() -> save(chatLog)).subscribeOn(Schedulers.boundedElastic()).then();
     }
 
     /** 기록 저장이 실패해도 사용자 답변은 그대로 돌려준다. */
@@ -66,10 +230,34 @@ public class RagService {
         }
     }
 
+    private static ServerSentEvent<Object> event(String name, Object data) {
+        return ServerSentEvent.builder(data).event(name).build();
+    }
+
+    private static String describe(Throwable e) {
+        return e.getClass().getSimpleName() + ": " + e.getMessage();
+    }
+
     private static long elapsed(long started) {
         return System.currentTimeMillis() - started;
     }
 
     public record Answer(String answer, List<String> sources) {
+    }
+
+    /** 화면의 출처 표시에 쓰는 검색 청크 */
+    public record SourceChunk(String source, String documentId, Integer chunkIndex, Double score, String content) {
+
+        static SourceChunk from(Document d) {
+            Map<String, Object> m = d.getMetadata();
+            Object index = m.get("chunk_index");
+            String text = d.getText() == null ? "" : d.getText();
+            return new SourceChunk(
+                    String.valueOf(m.getOrDefault("source", "unknown")),
+                    m.get("parent_document_id") == null ? null : String.valueOf(m.get("parent_document_id")),
+                    index instanceof Number n ? n.intValue() : null,
+                    d.getScore(),
+                    text.length() > 800 ? text.substring(0, 800) + "…" : text);
+        }
     }
 }

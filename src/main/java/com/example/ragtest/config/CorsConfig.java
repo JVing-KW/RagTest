@@ -23,6 +23,6 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addMapping("/api/**")
                 // 패턴 방식: 정확한 주소(https://rag.example.com)와 포트 와일드카드(http://localhost:[*]) 둘 다 쓸 수 있다.
                 .allowedOriginPatterns(allowedOriginPatterns)
-                .allowedMethods("GET", "POST", "OPTIONS");
+                .allowedMethods("GET", "POST", "DELETE", "OPTIONS");
     }
 }

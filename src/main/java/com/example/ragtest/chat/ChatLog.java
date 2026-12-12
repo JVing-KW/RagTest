@@ -32,6 +32,10 @@ public class ChatLog {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    /** 답변에 쓴 모델 (예: qwen3:4b) */
+    @Column(length = 100)
+    private String model;
+
     @Column(nullable = false, columnDefinition = "text")
     private String question;
 
@@ -59,8 +63,10 @@ public class ChatLog {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
-    public static ChatLog success(String question, String answer, List<String> sources, long elapsedMs, String clientIp) {
+    public static ChatLog success(String model, String question, String answer, List<String> sources,
+                                  long elapsedMs, String clientIp) {
         ChatLog log = new ChatLog();
+        log.model = model;
         log.question = question;
         log.answer = answer;
         log.sources = sources;
@@ -69,8 +75,12 @@ public class ChatLog {
         return log;
     }
 
-    public static ChatLog failure(String question, String error, long elapsedMs, String clientIp) {
+    /** 실패하거나 중지된 요청. 중간까지 받은 답변이 있으면 answer 에 남긴다. */
+    public static ChatLog failure(String model, String question, String partialAnswer, String error,
+                                  long elapsedMs, String clientIp) {
         ChatLog log = new ChatLog();
+        log.model = model;
+        log.answer = partialAnswer == null || partialAnswer.isEmpty() ? null : partialAnswer;
         log.question = question;
         log.error = error;
         log.elapsedMs = elapsedMs;

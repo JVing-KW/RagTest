@@ -26,13 +26,59 @@ Spring Boot 백엔드와 Vue 프론트엔드를 EC2 한 대에 올리는 방법�
 | `deploy/nginx-ragtest.conf` | → `/etc/nginx/conf.d/ragtest.conf` | 정적 파일 서빙과 `/api` 프록시 |
 | `deploy/deploy.env.example` | 복사해서 `deploy/deploy.env`로 사용 (git 제외) | EC2 주소, SSH 키 경로 |
 
-EC2에 올라가는 위치:
+---
 
-| 경로 | 내용 |
+## 배포 파일 (빌드 결과물)
+
+### 빌드 명령
+| 구분 | 명령 (프로젝트 루트에서) | 결과물 |
+|---|---|---|
+| 백엔드 | `./gradlew bootJar` | `build/libs/RagTest-0.0.1-SNAPSHOT.jar` 파일 하나 |
+| 프론트 | `cd frontend && npm run build` | `frontend/dist/` 폴더 |
+
+### 올릴 파일과 EC2 경로
+2026-12-12 빌드 기준입니다. 프론트 파일 이름의 해시(`JrUp9zg0` 등)는 빌드할 때마다 바뀝니다.
+
+| 구분 | 로컬 경로 | EC2 경로 | 크기 |
+|---|---|---|---|
+| 백엔드 | `build/libs/RagTest-0.0.1-SNAPSHOT.jar` | `/opt/ragtest/app.jar` | 약 82MB |
+| 백엔드 설정 | `.env` | `/opt/ragtest/.env` (권한 600) | - |
+| 프론트 | `frontend/dist/index.html` | `/usr/share/nginx/ragtest/index.html` | 0.4KB |
+| 프론트 | `frontend/dist/assets/index-<해시>.css` | `/usr/share/nginx/ragtest/assets/` | 3.4KB |
+| 프론트 | `frontend/dist/assets/index-<해시>.js` | `/usr/share/nginx/ragtest/assets/` | 74KB |
+
+### 올리지 않는 것
+| 파일 / 폴더 | 이유 |
 |---|---|
-| `/opt/ragtest/app.jar` | 백엔드 |
-| `/opt/ragtest/.env` | 서버용 환경 변수 (권한 600) |
-| `/usr/share/nginx/ragtest/` | 프론트 빌드 결과 |
+| `build/libs/RagTest-0.0.1-SNAPSHOT-plain.jar` | 라이브러리가 빠진 jar라서 `java -jar`로 실행할 수 없음 (`./gradlew build`를 하면 같이 생김) |
+| 백엔드 `src/` | jar 안에 컴파일되어 들어감 |
+| `frontend/src/`, `node_modules/`, `package.json`, `vite.config.js`, 루트 `index.html` | 빌드할 때 Vue 코드와 라이브러리까지 전부 `dist`의 JS 파일 하나로 합쳐짐. 빌드할 때만 필요 |
+
+**프론트는 `dist`만 있으면 되는 이유**
+- `dist`는 브라우저가 바로 실행하는 정적 파일입니다. 백엔드의 jar에 해당합니다.
+- 서버에는 Node가 필요 없고, nginx가 파일을 그대로 내려주기만 합니다.
+- 파일을 교체한 뒤 nginx를 재시작할 필요도 없습니다.
+
+**백엔드 주소는 빌드할 때 코드에 들어갑니다.** 이 구성에서는 `frontend/.env.production`을 만들지 않아야 합니다. 그래야 `VITE_API_BASE_URL`이 비어서 같은 도메인의 `/api`를 호출하고, nginx가 이 요청을 8080으로 넘깁니다.
+
+### 직접 올리는 방법 (스크립트 없이)
+```bash
+# EC2: 폴더 준비 (--setup 을 실행했다면 생략)
+sudo mkdir -p /opt/ragtest /usr/share/nginx/ragtest
+sudo chown ec2-user:ec2-user /opt/ragtest /usr/share/nginx/ragtest
+
+# 로컬: 백엔드
+scp -i 키.pem build/libs/RagTest-0.0.1-SNAPSHOT.jar ec2-user@<EC2-IP>:/opt/ragtest/app.jar
+scp -i 키.pem .env ec2-user@<EC2-IP>:/opt/ragtest/.env
+
+# 로컬: 프론트 (dist 안의 내용 전체)
+scp -i 키.pem -r frontend/dist/* ec2-user@<EC2-IP>:/usr/share/nginx/ragtest/
+
+# EC2: 백엔드 재시작
+chmod 600 /opt/ragtest/.env
+sudo systemctl restart ragtest
+```
+`scp`로 올리면 서버에 이전 빌드의 `assets/index-<예전 해시>.js`가 남습니다. 동작에는 문제가 없지만 쌓이므로 가끔 지워 주세요. 배포 스크립트는 `rsync --delete`로 자동 정리합니다.
 
 ---
 

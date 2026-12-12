@@ -48,5 +48,11 @@ dependencyManagement {
 }
 
 tasks.named('test') {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        // @Tag("integration") 테스트는 실제 RDS에 접속하므로 기본 빌드에서 제외한다.
+        // 포함하려면: ./gradlew test -Pintegration
+        if (!project.hasProperty('integration')) {
+            excludeTags 'integration'
+        }
+    }
 }

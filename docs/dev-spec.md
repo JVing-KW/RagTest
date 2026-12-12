@@ -59,15 +59,18 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `config/RagProperties.java` | `rag.top-k`, `rag.similarity-threshold` 바인딩 |
 | `config/CorsConfig.java` | `/api/**` CORS 허용 |
 | `service/DocumentIngestionService.java` | 청크 분할 → 임베딩 → 저장 |
-| `service/RagService.java` | 질문 → 답변 + 출처 |
-| `controller/RagController.java` | REST 엔드포인트 |
+| `service/RagService.java` | 질문 → 답변 + 출처, `chat_log` 저장 (실패도 기록) |
+| `chat/ChatLog.java`, `chat/ChatLogRepository.java` | 질문 기록 엔티티와 저장소 |
+| `controller/RagController.java` | REST 엔드포인트, 빈 질문 400, 사용자 IP 추출 |
+| `controller/ChatLogController.java` | 질문 기록 조회 (`X-Admin-Token` 필요) |
 
 ### API
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
 | POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "chunks"}` |
 | POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
-| POST | `/api/chat` | `{"question"}` | `{"answer", "sources"}` |
+| POST | `/api/chat` | `{"question"}` | `{"answer", "sources"}` (`chat_log`에 저장) |
+| GET | `/api/chats?page&size` | 헤더 `X-Admin-Token` | 저장된 질문 목록 (최신순) |
 
 ---
 
@@ -94,7 +97,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 |---|---|
 | DBMS | PostgreSQL 18.3 (AWS RDS, ap-southeast-2) |
 | 확장 | `vector` (pgvector) |
-| 테이블 | `vector_store` (앱 시작 시 자동 생성, `initialize-schema=true`) |
+| 테이블 | `vector_store`: 문서 청크 (`id` uuid, `content` text, `metadata` json, `embedding` vector(768), HNSW 인덱스). Spring AI가 자동 생성 |
+| | `chat_log`: 질문 기록 (`question`, `answer`, `sources` text[], `elapsed_ms`, `client_ip`, `error`, `created_at`). JPA `ddl-auto=update`로 자동 생성 |
 | 접속 | SSL 필수 (`sslmode=require`), 접속 정보는 `.env` |
 | 현재 데이터 | `듄.txt` 47개 청크 (테스트용) |
 
@@ -142,6 +146,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `OLLAMA_EMBEDDING_MODEL` | 백엔드 | nomic-embed-text |
 | `EMBEDDING_DIMENSIONS` | 백엔드 | 768 |
 | `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:[\*], http://127.0.0.1:[\*] (포트 와일드카드) |
+| `ADMIN_TOKEN` | 백엔드 | (빈값 = 질문 기록 조회 API 꺼짐) |
 | `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |
 
 ---
@@ -175,7 +180,6 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 문서 임베딩·검색 | 정상 (`듄.txt`, `sources`에 출처 표시) |
 | 답변 품질 | `qwen3:4b`가 검색된 문서를 무시하고 일반 지식으로 답하거나 틀린 내용을 답함. 답변 모델을 바꿔 다시 테스트할 예정 |
 | 답변 속도 | 설치된 `qwen3:4b`는 thinking 전용인 Qwen3-4B-Thinking-2507이라 매번 생각 과정을 거쳐 느림 (생각을 끌 수 없음). Instruct 버전으로 바꾸는 것을 검토 중 |
-| 빈 질문 처리 | `{}`를 보내면 400이 아니라 500 에러 |
 | 업로드 형식 | `.txt`, `.md`만 지원 (UTF-8) |
 | 테스트 코드 | 단위 테스트 `DocumentIngestionServiceTest`(DB·Ollama 불필요). 앱 전체를 띄우는 `RagTestApplicationTests`는 `@Tag("integration")`이라 `./gradlew test -Pintegration`일 때만 실행 |
 | 배포 | 아직 안 함 (로컬 실행만) |

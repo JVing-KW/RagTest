@@ -134,6 +134,7 @@ cp deploy/deploy.env.example deploy/deploy.env
 
 서버에 올릴 `.env`도 확인합니다. 지금 로컬 `.env`를 그대로 올리는 방식입니다.
 - `CORS_ALLOWED_ORIGINS`: nginx 구성에서는 쓰이지 않으므로 그대로 둬도 됩니다.
+- `ADMIN_TOKEN`: 질문 기록 조회(`GET /api/chats`)용 토큰. 서버가 공개돼 있으므로 길고 무작위인 값을 쓰세요. 바꾸면 `--env` 후 `--backend`가 필요합니다.
 - `OLLAMA_BASE_URL`: ngrok 고정 주소 그대로
 - `DB_*`: 그대로. EC2와 RDS가 같은 VPC면 같은 엔드포인트가 내부 IP로 연결됩니다.
 

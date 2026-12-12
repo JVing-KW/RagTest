@@ -37,9 +37,13 @@ RagTest/
 │   │   └── CorsConfig.java              # 프론트엔드 도메인 허용 (/api/**)
 │   ├── service/
 │   │   ├── DocumentIngestionService.java  # 청크 분할 + 벡터 저장 (문서 등록)
-│   │   └── RagService.java                # 질문 → 답변 + 출처 추출
+│   │   └── RagService.java                # 질문 → 답변 + 출처 추출, chat_log 저장
+│   ├── chat/
+│   │   ├── ChatLog.java                 # 질문 기록 엔티티 (chat_log 테이블)
+│   │   └── ChatLogRepository.java
 │   └── controller/
-│       └── RagController.java           # REST API (/api/documents, /api/chat)
+│       ├── RagController.java           # REST API (/api/documents, /api/chat)
+│       └── ChatLogController.java       # 질문 기록 조회 (/api/chats, 관리자 토큰 필요)
 ├── colab/
 │   └── ollama_server.ipynb              # Colab에서 Ollama + ngrok 띄우는 노트북
 ├── frontend/
@@ -189,6 +193,7 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:[*],http://127.
 | `OLLAMA_EMBEDDING_MODEL` | nomic-embed-text | 임베딩 모델 |
 | `EMBEDDING_DIMENSIONS` | 768 | 임베딩 차원 |
 | `CORS_ALLOWED_ORIGINS` | http://localhost:[\*], http://127.0.0.1:[\*] | 허용할 프론트 주소. 쉼표로 여러 개, 포트 와일드카드 `[*]` 가능 |
+| `ADMIN_TOKEN` | (빈값 = 조회 API 꺼짐) | `GET /api/chats` 조회용 토큰 (`openssl rand -hex 24`) |
 | `VITE_API_BASE_URL` (프론트) | (빈값 = 같은 도메인 /api) | `frontend/.env.production`, 빌드 시 고정됨 |
 
 ---
@@ -248,7 +253,8 @@ response.context().getOrDefault(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, List.
 |---|---|---|---|
 | POST | `/api/documents` | `{"source": "메모", "content": "..."}` | `{"source", "chunks"}` |
 | POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
-| POST | `/api/chat` | `{"question": "..."}` | `{"answer", "sources": [...]}` |
+| POST | `/api/chat` | `{"question": "..."}` (비어 있으면 400) | `{"answer", "sources": [...]}`. 질문과 답변은 `chat_log`에 저장 |
+| GET | `/api/chats?page=0&size=20` | 헤더 `X-Admin-Token: <ADMIN_TOKEN>` | `{"total", "page", "items": [...]}` (최신순). 토큰이 틀리면 401, `ADMIN_TOKEN`이 비어 있으면 404 |
 
 ---
 

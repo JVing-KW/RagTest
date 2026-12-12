@@ -269,6 +269,28 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 
 ---
 
+## 2026-12-12: 질문 저장 기능
+
+### DB 구조 확인
+- 원래 RDS에는 `vector_store` 테이블 하나만 있었다 (552KB, `듄.txt` 47개 청크). 컬럼은 `id`(uuid), `content`(text, 평균 467자), `metadata`(json: `source`, `chunk_index`, `total_chunks`, `parent_document_id`), `embedding`(vector(768), HNSW 코사인 인덱스).
+- 사용자 질문은 어디에도 저장되지 않았다. nginx 접근 로그에는 IP와 시간만 남고 질문 내용은 없다.
+- 80을 연 직후부터 nginx 로그에 공유기 관리 페이지를 찾는 스캔 봇 요청(`/boaform/...`)이 들어오고 있다.
+
+### 추가한 것
+- **`chat_log` 테이블** (JPA 엔티티 `ChatLog`, `ddl-auto=update`로 자동 생성): `question`, `answer`, `sources`(text[]), `elapsed_ms`, `client_ip`, `error`, `created_at`
+  - 실패한 질문도 `error`에 원인을 남긴다. 저장이 실패해도 사용자에게는 답변을 그대로 돌려준다.
+  - IP는 nginx의 `X-Real-IP`를 쓴다. nginx가 이 헤더를 덮어쓰기 때문에 사용자가 가짜 값을 보내도 실제 IP가 저장된다 (서버에서 확인함).
+- **조회 API `GET /api/chats`**: `X-Admin-Token` 헤더가 `.env`의 `ADMIN_TOKEN`과 같을 때만 응답한다. 토큰이 틀리면 401, `ADMIN_TOKEN`이 비어 있으면 404.
+- **빈 질문은 400** (전에는 500)
+- 화면 입력창 아래 안내 문구: "질문과 답변, 접속 IP는 서비스 개선을 위해 저장됩니다. 개인정보는 입력하지 마세요."
+
+### 배포
+`--env`로 `ADMIN_TOKEN`이 들어간 `.env`를 올린 뒤 전체 배포했다. 서버에서 빈 질문 400, 토큰 없는 조회 401, 질문 저장과 조회까지 확인했다.
+- `chat_log`에 테스트 기록 2건이 있다. 1번은 로컬에서 가짜 IP `1.2.3.4`로 보낸 것이다.
+- "듄의 촬영감독은?"에 "드니 빌뇌브"(실제로는 감독)라고 틀리게 답했다. 모델 문제로 보고 Instruct 모델로 바꾼 뒤 다시 확인한다.
+
+---
+
 ## 다음 할 일
 1. 답변 모델을 thinking이 없는 Instruct 계열로 바꿔서 같은 질문으로 다시 테스트 (Ollama 태그 이름 확인 → 노트북 `MODELS`와 `.env`의 `OLLAMA_CHAT_MODEL` 변경. 문서는 다시 넣지 않아도 됨. EC2도 `deploy/deploy.sh --env` 후 `--backend`)
 2. 모델을 바꿔도 문서 내용을 쓰지 않으면 `RAG_TEMPLATE`을 "참고 자료 → 질문" 순서로 바꾸기
@@ -276,4 +298,3 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 4. 도메인 연결 + HTTPS (Let's Encrypt, 443 열기)
 5. 접근 제한 검토 (nginx Basic Auth 또는 GeoIP2)
 6. 문서를 올리기 전에 웹 페이지의 메뉴 텍스트를 정리하는 방법 검토
-7. 빈 질문이 오면 400을 돌려주도록 처리

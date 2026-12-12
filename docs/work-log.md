@@ -213,9 +213,67 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 
 ---
 
+## 2026-12-12: EC2 첫 배포
+
+### 결과
+**http://3.104.47.231** 에서 외부 접속이 된다. 화면, JS 파일, 질문 API 모두 HTTP 200.
+- 외부에서 질문: "듄의 개봉 연도는?" → "2021년", `sources: ["듄.txt"]`, 약 30초. 앞에 "(등록된 문서에 없는 내용이라…)" 문구가 붙는 `qwen3:4b` 문제는 로컬과 같다.
+
+### 서버
+| 항목 | 값 |
+|---|---|
+| 리전 / 네트워크 | ap-southeast-2, RDS와 같은 VPC (RDS를 내부 IP 172.31.48.80으로 접속) |
+| OS | **Ubuntu 26.04.1 LTS** (x86_64). 처음 예상한 Amazon Linux가 아니었다 |
+| 사양 | 메모리 908MB + swap 2GB, 디스크 6.7GB |
+| 퍼블릭 IP | `3.104.47.231` (탄력적 IP 아님 → 중지 후 시작하면 바뀜) |
+| 접속 | 사용자 `ubuntu`, 키 `~/.ssh/ec2-ragtest.pem`, 별칭 `ssh ragtest` |
+| 보안 그룹 | `launch-wizard-1` (22, 80), `ec2-rds-1` (RDS 연결용) |
+| 설치 | OpenJDK 21.0.13, nginx 1.28, systemd 서비스 `ragtest` |
+
+### 진행 과정
+1. **키 페어 찾기**
+   - 바탕화면의 `ragTest.pem`은 이 인스턴스의 키가 아니었다. `ec2-user`, `ubuntu`, `admin` 모두 `Permission denied (publickey)`. 이 파일은 `~/.ssh/ragtest.pem`으로 옮겨 두었다.
+   - `~/Downloads/20261208KEY.pem` + 사용자 `ubuntu`로 접속에 성공했다. 이 키를 `~/.ssh/ec2-ragtest.pem`으로 옮기고 권한을 400으로 바꿨다. 권한이 644면 SSH가 키를 거부한다.
+   - `~/.ssh/config`에 `Host ragtest`를 등록했다. `IdentitiesOnly yes`로 다른 키는 시도하지 않게 했다.
+2. **배포 스크립트를 Ubuntu에서도 돌아가게 수정** (커밋 `9752c39`)
+   - `setup-ec2.sh`: OS를 감지해서 Ubuntu는 `apt`로 `openjdk-21-jre-headless`, Amazon Linux는 `dnf`로 Corretto를 설치한다. Ubuntu에서는 nginx 기본 사이트(`sites-enabled/default`)를 끈다.
+   - `ragtest.service`: `User=__APP_USER__`를 설치할 때 접속 사용자로 바꾼다. 1GB 서버에 맞춰 힙을 `-Xmx512m`으로 줄였다.
+   - `deploy.env`: `EC2_USER=ubuntu`, `SSH_KEY=~/.ssh/ec2-ragtest.pem`
+3. **`deploy/deploy.sh --setup`**: Java, nginx 설치, swap 2GB 생성, 서비스 등록
+   - 출력에 `perl: warning: Setting locale failed`가 많이 나온다. Mac의 언어 설정이 SSH로 넘어가서 생기는 경고라 무시해도 된다.
+4. **`--env`, 배포**: 백엔드는 9.5초 만에 시작했다. 서버 안에서 nginx → Spring → Colab 경로로 질문해서 "드니 빌뇌브" 답변을 확인했다.
+5. **80 포트 열기**: 처음 두 번은 외부에서 접속되지 않았다. 서버 안에서 `tcpdump`로 보면 80번 요청이 한 건도 들어오지 않았다. 서버의 nginx는 `0.0.0.0:80`에서 대기 중이었고, ufw는 꺼져 있었고, iptables도 모두 허용이었다. 그래서 원인을 보안 그룹으로 좁혔다. 인바운드 규칙을 저장하자 바로 접속됐다.
+
+### Q&A
+**Q. Spring Boot는 톰캣이 알아서 실행하나?**
+반대다. `java -jar`로 앱을 실행하면 앱 안에 들어 있는 Tomcat 11이 같이 뜬다. Tomcat을 따로 설치하지 않는다. systemd는 이 명령을 대신 실행하고, 앱이 죽으면 다시 띄우고, 재부팅되면 자동으로 시작한다.
+
+**Q. Vue는 어떻게 배포하나? frontend 폴더를 다 올려야 하나?**
+`npm run build`로 만든 `frontend/dist/`만 올린다. 백엔드의 jar에 해당한다. Vue 코드와 라이브러리가 JS 파일 하나로 합쳐지기 때문에 `src/`, `node_modules/`는 필요 없다. 서버에는 Node도 필요 없고, nginx가 파일을 그대로 내려준다.
+
+**Q. 80 포트가 사용자가 들어오는 포트인가?**
+맞다. 사용자는 80(나중에 HTTPS를 붙이면 443)만 쓴다. 8080은 nginx가 서버 안에서 Spring으로 넘길 때만 쓰므로 외부에 열지 않는다.
+
+**Q. 한국에서만 접속되게 할 수 있나?**
+보안 그룹은 IP 범위만 다룰 수 있고 규칙 수도 제한돼 있어서, 국가 단위로는 막을 수 없다. 검토한 방법은 세 가지다.
+- nginx GeoIP2 + DB-IP 무료 DB: 무료
+- CloudFront 지역 제한: 원본 응답 대기가 최대 60초라 LLM 답변이 끊길 수 있음
+- ALB + WAF: 월 약 $20~25
+
+모두 VPN으로 우회할 수 있다. **결정: 지금은 적용하지 않는다.**
+
+### 주의
+- `deploy.sh`는 `./gradlew clean bootJar`를 실행한다. 로컬에서 `bootRun`으로 백엔드를 띄워 둔 상태라면 `build/`가 지워진다.
+- Colab이 꺼지면 서버의 질문 기능도 멈춘다. 화면은 계속 열린다.
+- 80이 열려 있어서 주소를 아는 누구나 질문할 수 있다. 질문할 때마다 Colab GPU를 쓴다. HTTP라서 암호화도 되지 않는다.
+
+---
+
 ## 다음 할 일
-1. 답변 모델을 thinking이 없는 Instruct 계열로 바꿔서 같은 질문으로 다시 테스트 (Ollama 태그 이름 확인 → 노트북 `MODELS`와 `.env`의 `OLLAMA_CHAT_MODEL` 변경. 문서는 다시 넣지 않아도 됨)
+1. 답변 모델을 thinking이 없는 Instruct 계열로 바꿔서 같은 질문으로 다시 테스트 (Ollama 태그 이름 확인 → 노트북 `MODELS`와 `.env`의 `OLLAMA_CHAT_MODEL` 변경. 문서는 다시 넣지 않아도 됨. EC2도 `deploy/deploy.sh --env` 후 `--backend`)
 2. 모델을 바꿔도 문서 내용을 쓰지 않으면 `RAG_TEMPLATE`을 "참고 자료 → 질문" 순서로 바꾸기
-3. 문서를 올리기 전에 웹 페이지의 메뉴 텍스트를 정리하는 방법 검토
-4. 빈 질문이 오면 400을 돌려주도록 처리
-5. EC2에 실제로 배포해 보기 (`deploy/deploy.sh --setup`부터)
+3. EC2에 탄력적 IP 연결 (IP가 바뀌면 `deploy/deploy.env`와 `~/.ssh/config`도 수정)
+4. 도메인 연결 + HTTPS (Let's Encrypt, 443 열기)
+5. 접근 제한 검토 (nginx Basic Auth 또는 GeoIP2)
+6. 문서를 올리기 전에 웹 페이지의 메뉴 텍스트를 정리하는 방법 검토
+7. 빈 질문이 오면 400을 돌려주도록 처리

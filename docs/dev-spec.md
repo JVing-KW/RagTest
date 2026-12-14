@@ -13,7 +13,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 ```
 [Vue 프론트엔드 :5173]  ──/api──▶  [Spring Boot 백엔드 :8080]  ──HTTPS(ngrok)──▶  [Google Colab: Ollama :11434]
-                                            │                                        qwen3:4b, nomic-embed-text
+                                            │                                        qwen2.5:7b, bge-m3
                                             │                                        모델 파일: Google Drive
                                             ▼
                                   [AWS RDS PostgreSQL 18.3 + pgvector]
@@ -86,13 +86,13 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 | 항목 | 값 | 설정 위치 |
 |---|---|---|
-| 답변 모델 | `qwen3:4b` (Q4_K_M, 약 2.5GB) | `OLLAMA_CHAT_MODEL` |
+| 답변 모델 | `qwen2.5:7b` (약 4.7GB) | `OLLAMA_CHAT_MODEL` |
 | temperature | 0.2 | `application.properties` |
-| 임베딩 모델 | `nomic-embed-text` (약 274MB) | `OLLAMA_EMBEDDING_MODEL` |
-| 임베딩 차원 | 768 | `EMBEDDING_DIMENSIONS` |
+| 임베딩 모델 | `bge-m3` (약 1.2GB) | `OLLAMA_EMBEDDING_MODEL` |
+| 임베딩 차원 | 1024 | `EMBEDDING_DIMENSIONS` |
 | 청크 크기 / 겹침 | 500 / 50 토큰 (`TokenTextSplitter`) | `DocumentIngestionService` |
 | 검색 개수 (top-k) | 4 | `rag.top-k` |
-| 유사도 임계값 | 0.5 | `rag.similarity-threshold` |
+| 유사도 임계값 | 0.4 | `RAG_SIMILARITY_THRESHOLD` |
 | 거리 함수 / 인덱스 | 코사인 거리 / HNSW | `spring.ai.vectorstore.pgvector.*` |
 | 답변 방식 | 하이브리드: 문서 우선, 없으면 일반 지식 + 안내 문구 | `RagConfig` |
 | 모델 자동 다운로드 | 안 함 (`pull-model-strategy=never`) | Colab에서 미리 받아 둠 |
@@ -105,10 +105,11 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 |---|---|
 | DBMS | PostgreSQL 18.3 (AWS RDS, ap-southeast-2) |
 | 확장 | `vector` (pgvector) |
-| 테이블 | `vector_store`: 문서 청크 (`id` uuid, `content` text, `metadata` json, `embedding` vector(768), HNSW 인덱스). Spring AI가 자동 생성 |
+| 테이블 | `vector_store_bge_m3`: 문서 청크 (`id` uuid, `content` text, `metadata` json, `embedding` vector(1024), HNSW 인덱스). Spring AI가 자동 생성. 이름은 `VECTOR_TABLE` |
+| | `vector_store`: 예전 `nomic-embed-text`(768차원) 데이터. 앱은 쓰지 않고 되돌릴 때를 위해 남겨 둠 |
 | | `chat_log`: 질문 기록 (`question`, `answer`, `sources` text[], `elapsed_ms`, `client_ip`, `error`, `created_at`). JPA `ddl-auto=update`로 자동 생성 |
 | 접속 | SSL 필수 (`sslmode=require`), 접속 정보는 `.env` |
-| 현재 데이터 | `듄.txt` 47개 청크 (테스트용) |
+| 현재 데이터 | 문서 6개, 140개 청크 (2026-12-15) |
 
 ---
 
@@ -120,7 +121,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 런타임 | T4 GPU |
 | Ollama | 0.40.21 (실행할 때마다 최신 버전 설치) |
 | 모델 저장 위치 | Google Drive `MyDrive/models/ollama` (`OLLAMA_MODELS`) |
-| 터널 | pyngrok, `host_header="rewrite"` |
+| 터널 | pyngrok |
 | 공개 주소 | 계정에 고정된 dev 도메인 `*.ngrok-free.dev` (세션이 바뀌어도 같음) |
 | 인증 | Colab 보안 비밀 `NGROK_AUTHTOKEN` |
 | 제약 | 사용하지 않으면 약 90분, 최대 약 12시간 뒤 세션 종료. 무료 ngrok은 터널을 한 번에 하나만 열 수 있음 |
@@ -151,9 +152,11 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | 백엔드 | localhost, 5432, postgres |
 | `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE` | 백엔드 | postgres, (빈값), require |
 | `OLLAMA_BASE_URL` | 백엔드 | http://localhost:11434 |
-| `OLLAMA_CHAT_MODEL` | 백엔드 | qwen3:4b |
-| `OLLAMA_EMBEDDING_MODEL` | 백엔드 | nomic-embed-text |
-| `EMBEDDING_DIMENSIONS` | 백엔드 | 768 |
+| `OLLAMA_CHAT_MODEL` | 백엔드 | qwen2.5:7b |
+| `OLLAMA_EMBEDDING_MODEL` | 백엔드 | bge-m3 |
+| `EMBEDDING_DIMENSIONS` | 백엔드 | 1024 |
+| `VECTOR_TABLE` | 백엔드 | vector_store_bge_m3 |
+| `RAG_SIMILARITY_THRESHOLD` | 백엔드 | 0.4 |
 | `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:[\*], http://127.0.0.1:[\*] (포트 와일드카드) |
 | `ADMIN_TOKEN` | 백엔드 | (빈값 = 질문 기록 조회 API 꺼짐) |
 | `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |
@@ -162,7 +165,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 ## 8. 실행 순서
 
-1. **Colab**: `colab/ollama_server.ipynb`를 열어 셀 1~5단계를 순서대로 실행합니다.
+1. **Colab**: `colab/ollama_server.ipynb`를 열고 **런타임 → 모두 실행**을 누릅니다.
 2. **백엔드**: 프로젝트 루트에서 실행합니다.
    ```bash
    ./gradlew bootRun
@@ -186,9 +189,9 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 항목 | 상태 |
 |---|---|
 | 전체 연결 (Colab ↔ 백엔드 ↔ 프론트, RDS) | 정상 |
-| 문서 임베딩·검색 | 정상 (`듄.txt`, `sources`에 출처 표시) |
-| 답변 품질 | `qwen3:4b`가 검색된 문서를 무시하고 일반 지식으로 답하거나 틀린 내용을 답함. 답변 모델을 바꿔 다시 테스트할 예정 |
-| 답변 속도 | 설치된 `qwen3:4b`는 thinking 전용인 Qwen3-4B-Thinking-2507이라 매번 생각 과정을 거쳐 느림 (생각을 끌 수 없음). Instruct 버전으로 바꾸는 것을 검토 중 |
+| 문서 임베딩·검색 | 정상 (`bge-m3`. 한국어 질문 6개 모두 정답 청크가 상위 4개 안) |
+| 답변 품질 | `qwen2.5:7b`로 바꾼 뒤 시험 질문에는 문서대로 답함. 문서에 없는 질문에 "일반 지식" 안내 문구를 빠뜨릴 때가 있음 |
+| 답변 속도 | 보통 2~10초. Colab을 켠 뒤 첫 질문은 모델을 불러오느라 2분 넘게 걸릴 수 있음 |
 | 업로드 형식 | `.txt`, `.md`만 지원 (UTF-8) |
 | 테스트 코드 | 단위 테스트 `DocumentIngestionServiceTest`(DB·Ollama 불필요). 앱 전체를 띄우는 `RagTestApplicationTests`는 `@Tag("integration")`이라 `./gradlew test -Pintegration`일 때만 실행 |
-| 배포 | 아직 안 함 (로컬 실행만) |
+| 배포 | EC2에 배포됨 (`deploy/deploy.sh`) |

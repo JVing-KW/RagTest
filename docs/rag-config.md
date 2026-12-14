@@ -9,16 +9,16 @@ RagTest의 RAG 관련 설정, 파일 위치, 사용 라이브러리를 한곳에
 
 ```
 [Vue 프론트엔드]  ──HTTP──▶  [Spring Boot 백엔드]  ──ngrok──▶  [Colab Ollama]
-  frontend/                    src/main/java/...                 qwen3:4b (답변)
-                                     │                           nomic-embed-text (임베딩)
+  frontend/                    src/main/java/...                 qwen2.5:7b (답변)
+                                     │                           bge-m3 (임베딩)
                                      ▼
                               [AWS RDS PostgreSQL + pgvector]
-                                vector_store 테이블 (768차원)
+                                vector_store_bge_m3 테이블 (1024차원)
 ```
 
-**문서 등록 흐름**: 텍스트 → `TokenTextSplitter`로 청크 분할 → Ollama `nomic-embed-text`로 임베딩 → pgvector `vector_store`에 저장
+**문서 등록 흐름**: 텍스트 → `TokenTextSplitter`로 청크 분할 → Ollama `bge-m3`로 임베딩 → pgvector `vector_store_bge_m3`에 저장
 
-**질문 흐름**: 질문 → 임베딩 → pgvector에서 유사 청크 검색(top-k, 유사도 임계값) → `QuestionAnswerAdvisor`가 프롬프트에 참고 자료 삽입 → `qwen3:4b`가 답변 생성 → 답변 + 출처(source) 반환
+**질문 흐름**: 질문 → 임베딩 → pgvector에서 유사 청크 검색(top-k, 유사도 임계값) → `QuestionAnswerAdvisor`가 프롬프트에 참고 자료 삽입 → `qwen2.5:7b`가 답변 생성 → 답변 + 출처(source) 반환
 
 ---
 
@@ -169,26 +169,27 @@ spring.datasource.username=${DB_USERNAME:postgres}
 spring.datasource.password=${DB_PASSWORD:}
 
 # --- pgvector ---
-# true: 시작 시 CREATE EXTENSION vector + vector_store 테이블/인덱스 자동 생성
+# true: 시작 시 CREATE EXTENSION vector + 아래 이름의 테이블/인덱스 자동 생성
 spring.ai.vectorstore.pgvector.initialize-schema=true
 # 근사 최근접 이웃 인덱스 종류 (HNSW: 검색 빠름, 데이터 적어도 무난)
 spring.ai.vectorstore.pgvector.index-type=HNSW
 # 유사도 계산 방식. 코사인 거리 (텍스트 임베딩에 일반적)
 spring.ai.vectorstore.pgvector.distance-type=COSINE_DISTANCE
-# 벡터 차원. 임베딩 모델 출력 차원과 반드시 같아야 함 (nomic-embed-text = 768)
-# 이미 만들어진 테이블의 차원은 바뀌지 않으므로, 모델을 바꾸면 테이블을 지우고 문서를 다시 넣어야 한다.
-spring.ai.vectorstore.pgvector.dimensions=${EMBEDDING_DIMENSIONS:768}
+# 벡터 차원. 임베딩 모델 출력 차원과 반드시 같아야 함 (bge-m3 = 1024)
+# 이미 만들어진 테이블의 차원은 바뀌지 않으므로, 모델을 바꾸면 새 테이블 이름을 쓰고 문서를 다시 임베딩한다.
+spring.ai.vectorstore.pgvector.table-name=${VECTOR_TABLE:vector_store_bge_m3}
+spring.ai.vectorstore.pgvector.dimensions=${EMBEDDING_DIMENSIONS:1024}
 
 # --- Ollama (Google Colab) ---
 # Colab에서 ngrok으로 노출한 주소. 끝에 / 붙이지 않기.
 # ngrok 계정에 고정된 dev 도메인(*.ngrok-free.dev)이라 Colab 세션이 바뀌어도 그대로다.
 spring.ai.ollama.base-url=${OLLAMA_BASE_URL:http://localhost:11434}
 # 답변 생성 모델 (자유롭게 교체 가능)
-spring.ai.ollama.chat.options.model=${OLLAMA_CHAT_MODEL:qwen3:4b}
+spring.ai.ollama.chat.options.model=${OLLAMA_CHAT_MODEL:qwen2.5:7b}
 # 낮을수록 문서에 충실하고 일관된 답변
 spring.ai.ollama.chat.options.temperature=0.2
 # 임베딩 모델 (바꾸면 dimensions 와 DB 테이블도 함께 바꿔야 함)
-spring.ai.ollama.embedding.options.model=${OLLAMA_EMBEDDING_MODEL:nomic-embed-text}
+spring.ai.ollama.embedding.options.model=${OLLAMA_EMBEDDING_MODEL:bge-m3}
 # 앱이 모델을 pull 하지 않음. Colab 노트북에서 미리 받아 둔다.
 spring.ai.ollama.init.pull-model-strategy=never
 
@@ -196,7 +197,8 @@ spring.ai.ollama.init.pull-model-strategy=never
 # 질문 한 번에 가져올 청크 수
 rag.top-k=4
 # 이 값(0~1) 미만 유사도의 청크는 버린다. 높이면 엄격, 낮추면 관련 없는 청크도 섞임
-rag.similarity-threshold=0.5
+# 임베딩 모델마다 점수 분포가 달라서 모델을 바꾸면 다시 정해야 한다 (bge-m3 = 0.4)
+rag.similarity-threshold=${RAG_SIMILARITY_THRESHOLD:0.4}
 
 # --- CORS ---
 # 패턴 방식(allowedOriginPatterns). 기본값은 localhost 의 모든 포트
@@ -211,9 +213,11 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:[*],http://127.
 | `DB_USERNAME` / `DB_PASSWORD` | postgres / (빈값) | RDS 마스터 계정 |
 | `DB_SSLMODE` | require | RDS는 SSL 필요 |
 | `OLLAMA_BASE_URL` | http://localhost:11434 | Colab ngrok 주소 |
-| `OLLAMA_CHAT_MODEL` | qwen3:4b | 답변 모델 |
-| `OLLAMA_EMBEDDING_MODEL` | nomic-embed-text | 임베딩 모델 |
-| `EMBEDDING_DIMENSIONS` | 768 | 임베딩 차원 |
+| `OLLAMA_CHAT_MODEL` | qwen2.5:7b | 답변 모델 |
+| `OLLAMA_EMBEDDING_MODEL` | bge-m3 | 임베딩 모델 |
+| `EMBEDDING_DIMENSIONS` | 1024 | 임베딩 차원 |
+| `VECTOR_TABLE` | vector_store_bge_m3 | 벡터 테이블. 임베딩 모델마다 따로 씀 |
+| `RAG_SIMILARITY_THRESHOLD` | 0.4 | 유사도 임계값 |
 | `CORS_ALLOWED_ORIGINS` | http://localhost:[\*], http://127.0.0.1:[\*] | 허용할 프론트 주소. 쉼표로 여러 개, 포트 와일드카드 `[*]` 가능 |
 | `ADMIN_TOKEN` | (빈값 = 조회 API 꺼짐) | `GET /api/chats` 조회용 토큰 (`openssl rand -hex 24`) |
 | `VITE_API_BASE_URL` (프론트) | (빈값 = 같은 도메인 /api) | `frontend/.env.production`, 빌드 시 고정됨 |

@@ -222,7 +222,27 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inh
 .welcome-mark { width: 52px; height: 52px; margin-bottom: 14px; }
 .welcome h1 { font-size: 28px; margin: 0 0 6px; font-weight: 650; letter-spacing: -0.01em; }
 .welcome-sub { color: var(--muted); margin: 0 0 22px; font-size: 14px; }
-.suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 14px; text-align: left; }
+.guide {
+  margin: 0 auto 20px; padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+.guide h2 { margin: 0 0 12px; font-size: 15px; font-weight: 650; }
+.guide-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.guide-steps li { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 13px; }
+.guide-steps strong { font-size: 14px; }
+.guide-steps span:last-child { color: var(--text-soft); line-height: 1.5; }
+.guide-steps a { color: inherit; text-decoration: underline; }
+.guide-num {
+  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-text); font-size: 12px; font-weight: 650;
+}
+@media (max-width: 640px) {
+  .guide-steps { grid-template-columns: 1fr; }
+}
+.suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 14px; text-align: left; }
+@media (max-width: 520px) {
+  .suggestions { grid-template-columns: 1fr; }
+}
 .suggestion {
   display: flex; flex-direction: column; gap: 2px; padding: 10px 14px;
   border: 1px solid var(--border); border-radius: 14px; background: transparent;

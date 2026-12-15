@@ -50,12 +50,34 @@ onMounted(async () => {
     docs.value = []
   }
 })
+// 이력서와 포트폴리오 문서가 등록돼 있으면 그 문서의 질문을 먼저 보여 준다
+const FEATURED = [
+  {
+    match: /resume|이력서/i,
+    items: [
+      { title: '이력서 · 경력', prompt: '이기우의 경력과 담당 업무를 알려줘' },
+      { title: '이력서 · 기술과 자격증', prompt: '이기우가 보유한 기술과 자격증은 뭐야?' },
+    ],
+  },
+  {
+    match: /portfolio|포트폴리오/i,
+    items: [
+      { title: '포트폴리오 · 프로젝트 소개', prompt: 'RagTest 프로젝트를 소개해줘' },
+      { title: '포트폴리오 · 기술 스택', prompt: 'RagTest는 어떤 기술 스택으로 만들었어?' },
+    ],
+  },
+]
+const docName = (d) => d.source.normalize('NFC').replace(/\.(txt|md)$/i, '')
+
 const suggestions = computed(() => {
-  const fromDocs = docs.value.slice(0, 3).map((d) => {
-    const name = d.source.normalize('NFC').replace(/\.(txt|md)$/i, '')
-    return { title: `${name} 요약`, prompt: `${name}의 핵심 내용을 요약해줘` }
-  })
-  return [...fromDocs, { title: '등록된 문서 활용법', prompt: '이 챗봇은 어떤 방식으로 답변을 만들어?' }].slice(0, 4)
+  const featured = FEATURED
+    .filter((f) => docs.value.some((d) => f.match.test(docName(d))))
+    .flatMap((f) => f.items)
+  // 해당 문서가 없으면 등록된 문서로 요약 질문을 만든다
+  const fromDocs = docs.value
+    .filter((d) => !FEATURED.some((f) => f.match.test(docName(d))))
+    .map((d) => ({ title: `${docName(d)} 요약`, prompt: `${docName(d)}의 핵심 내용을 요약해줘` }))
+  return [...featured, ...fromDocs].slice(0, 4)
 })
 
 // ---------------------------------------------------------------- 스크롤
@@ -178,6 +200,26 @@ function useSuggestion(s) {
         <div class="welcome-mark"><Icon name="sparkle" :size="26" /></div>
         <h1>무엇을 도와드릴까요?</h1>
         <p class="welcome-sub">등록된 문서 {{ docs.length }}개를 근거로 답변합니다. 관련 문서가 없으면 일반 지식으로 답하고 알려 드려요.</p>
+        <section class="guide" aria-labelledby="guide-title">
+          <h2 id="guide-title">등록된 문서 활용법</h2>
+          <ol class="guide-steps">
+            <li>
+              <span class="guide-num">1</span>
+              <strong>질문하기</strong>
+              <span>아래 추천 질문을 누르거나 입력창에 직접 물어보세요.</span>
+            </li>
+            <li>
+              <span class="guide-num">2</span>
+              <strong>근거 확인</strong>
+              <span>답변 아래 출처를 누르면 참고한 문서 내용과 관련도가 보여요.</span>
+            </li>
+            <li>
+              <span class="guide-num">3</span>
+              <strong>문서 추가</strong>
+              <span>입력창의 + 버튼이나 <RouterLink to="/knowledge">지식</RouterLink> 페이지에서 .txt, .md 파일을 등록하세요.</span>
+            </li>
+          </ol>
+        </section>
         <MessageInput ref="input" :busy="busy" autofocus @send="send" @stop="stop" />
         <div class="suggestions">
           <button v-for="s in suggestions" :key="s.prompt" class="suggestion" @click="useSuggestion(s)">

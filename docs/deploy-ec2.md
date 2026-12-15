@@ -2,17 +2,17 @@
 
 Spring Boot 백엔드와 Vue 프론트엔드를 EC2 한 대에 올리는 방법입니다. LLM(Ollama)은 계속 Colab에서 돌리고, DB는 기존 RDS를 그대로 씁니다.
 
-### 현재 서버 (2026-12-12 확인)
+### 현재 서버 (2026-12-15 확인)
 | 항목 | 값 |
 |---|---|
-| 퍼블릭 IP | `3.104.47.231` (탄력적 IP가 아니면 중지 후 시작할 때 바뀜) |
+| 퍼블릭 IP | `52.62.163.34` (탄력적 IP, 중지 후 시작해도 유지). 2026-12-15 전에는 `3.104.47.231` |
 | OS | Ubuntu 26.04.1 LTS (x86_64) |
 | 접속 사용자 | `ubuntu` |
 | 키 페어 | 로컬 `~/.ssh/ec2-ragtest.pem` (원래 `~/Downloads/20261208KEY.pem`, 권한 400) |
 | 메모리 / 디스크 | 908MB (t2/t3.micro급) / 6.7GB 중 4.4GB 남음 |
 | 설치 상태 | `--setup` 완료 (OpenJDK 21.0.13, nginx 1.28, swap 2GB). 2026-12-12 첫 배포 완료 |
 | 보안 그룹 | `launch-wizard-1`(22, 80), `ec2-rds-1`(RDS 연결용). EC2와 RDS가 같은 VPC라 내부 IP로 연결됨 |
-| 접속 주소 | http://3.104.47.231 |
+| 접속 주소 | http://52.62.163.34 |
 | SSH | `ssh ragtest` (`~/.ssh/config`에 등록) |
 
 스크립트는 **Ubuntu와 Amazon Linux 2023**을 둘 다 지원합니다. OS를 알아서 감지하고, 접속 사용자(`deploy.env`의 `EC2_USER`)로 백엔드를 실행합니다.
@@ -83,11 +83,11 @@ sudo mkdir -p /opt/ragtest /usr/share/nginx/ragtest
 sudo chown ubuntu:ubuntu /opt/ragtest /usr/share/nginx/ragtest
 
 # 로컬: 백엔드
-scp -i ~/.ssh/ec2-ragtest.pem build/libs/RagTest-0.0.1-SNAPSHOT.jar ubuntu@3.104.47.231:/opt/ragtest/app.jar
-scp -i ~/.ssh/ec2-ragtest.pem .env ubuntu@3.104.47.231:/opt/ragtest/.env
+scp -i ~/.ssh/ec2-ragtest.pem build/libs/RagTest-0.0.1-SNAPSHOT.jar ubuntu@52.62.163.34:/opt/ragtest/app.jar
+scp -i ~/.ssh/ec2-ragtest.pem .env ubuntu@52.62.163.34:/opt/ragtest/.env
 
 # 로컬: 프론트 (dist 안의 내용 전체)
-scp -i ~/.ssh/ec2-ragtest.pem -r frontend/dist/* ubuntu@3.104.47.231:/usr/share/nginx/ragtest/
+scp -i ~/.ssh/ec2-ragtest.pem -r frontend/dist/* ubuntu@52.62.163.34:/usr/share/nginx/ragtest/
 
 # EC2: 백엔드 재시작
 chmod 600 /opt/ragtest/.env
@@ -178,7 +178,7 @@ deploy/deploy.sh           # 백엔드 + 프론트 빌드·배포
 ## 5. 서버에서 자주 쓰는 명령
 
 ```bash
-ssh -i ~/.ssh/ec2-ragtest.pem ubuntu@3.104.47.231
+ssh -i ~/.ssh/ec2-ragtest.pem ubuntu@52.62.163.34
 
 sudo systemctl status ragtest          # 백엔드 상태
 sudo journalctl -u ragtest -f          # 백엔드 로그 (실시간)

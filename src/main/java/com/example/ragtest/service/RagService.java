@@ -173,8 +173,8 @@ public class RagService {
         return requested;
     }
 
-    /** 화면이 보낸 이전 대화를 모델 메시지로 바꾼다. 최근 턴만, <think> 는 빼고. */
-    private static List<Message> historyMessages(List<ChatCommand.Turn> history) {
+    /** 화면이 보낸 이전 대화를 모델 메시지로 바꾼다. 최근 턴만, <think> 는 빼고. 에이전트도 같이 쓴다. */
+    public static List<Message> historyMessages(List<ChatCommand.Turn> history) {
         List<ChatCommand.Turn> recent = history.subList(Math.max(0, history.size() - MAX_HISTORY_TURNS), history.size());
         List<Message> messages = new ArrayList<>();
         for (ChatCommand.Turn turn : recent) {
@@ -248,7 +248,7 @@ public class RagService {
     /** 화면의 출처 표시에 쓰는 검색 청크 */
     public record SourceChunk(String source, String documentId, Integer chunkIndex, Double score, String content) {
 
-        static SourceChunk from(Document d) {
+        public static SourceChunk from(Document d) {
             Map<String, Object> m = d.getMetadata();
             Object index = m.get("chunk_index");
             String text = d.getText() == null ? "" : d.getText();

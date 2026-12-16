@@ -62,11 +62,13 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `service/DocumentIngestionService.java` | 청크 분할 → 임베딩 → 저장 |
 | `service/RagService.java` | 질문 → 답변 + 출처, `chat_log` 저장 (실패도 기록) |
 | `chat/ChatLog.java`, `chat/ChatLogRepository.java` | 질문 기록 엔티티와 저장소 |
-| `controller/RagController.java` | 질문 (`/api/chat`, `/api/chat/stream`), 빈 질문 400, 사용자 IP 추출 |
+| `controller/RagController.java` | 질문 (`/api/chat`, `/api/chat/stream`, `/api/agent`), 빈 질문 400, 사용자 IP 추출 |
 | `controller/DocumentController.java` | 문서 등록·목록·청크·삭제 |
 | `controller/ModelController.java` | Ollama 모델 목록 |
 | `service/DocumentQueryService.java` | 문서 단위 조회·삭제 (JdbcTemplate) |
 | `controller/ChatLogController.java` | 질문 기록 조회 (`X-Admin-Token` 필요) |
+| `agent/AgentService.java` | 에이전트 반복 (모델 호출 → 도구 실행 → 결과 추가, 최대 `agent.max-steps`회) |
+| `agent/AgentTools.java` | 에이전트 도구: 문서 검색, 문서 목록, 현재 시각 |
 
 ### API
 | 메서드 | 경로 | 요청 | 응답 |
@@ -75,6 +77,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
 | POST | `/api/chat` | `{"question", "model"?, "messages"?}` | `{"answer", "sources"}` (`chat_log`에 저장) |
 | POST | `/api/chat/stream` | 위와 같음 | SSE: `meta`, `sources`, `thinking`, `delta`, `done`, `error` |
+| POST | `/api/agent` | 위와 같음 | `{"answer", "steps", "sources", "model", "elapsedMs"}` (도구를 쓰는 에이전트, `docs/agent-study/README.md`) |
 | GET | `/api/models` | - | 모델 목록과 기본 모델 |
 | GET | `/api/documents`, `/api/documents/{id}` | - | 문서 목록, 문서 청크 |
 | DELETE | `/api/documents/{id}` | 헤더 `X-Admin-Token` | 문서 삭제 |
@@ -157,6 +160,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `EMBEDDING_DIMENSIONS` | 백엔드 | 1024 |
 | `VECTOR_TABLE` | 백엔드 | vector_store_bge_m3 |
 | `RAG_SIMILARITY_THRESHOLD` | 백엔드 | 0.4 |
+| `AGENT_MAX_STEPS` | 백엔드 | 4 (에이전트 도구 사용 반복 한도) |
 | `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:[\*], http://127.0.0.1:[\*] (포트 와일드카드) |
 | `ADMIN_TOKEN` | 백엔드 | (빈값 = 질문 기록 조회 API 꺼짐) |
 | `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |

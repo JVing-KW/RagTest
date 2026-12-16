@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.example.ragtest.agent.AgentService;
 import com.example.ragtest.service.ChatCommand;
 import com.example.ragtest.service.RagService;
 
@@ -25,6 +26,7 @@ import reactor.core.publisher.Flux;
 public class RagController {
 
     private final RagService ragService;
+    private final AgentService agentService;
 
     /** 한 번에 응답: {"question": "...", "model": "선택", "messages": [{"role","content"}, ...]} */
     @PostMapping("/chat")
@@ -36,6 +38,15 @@ public class RagController {
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<Object>> chatStream(@RequestBody ChatRequest request, HttpServletRequest http) {
         return ragService.stream(toCommand(request, http));
+    }
+
+    /**
+     * 에이전트 모드: 모델이 도구(문서 검색, 문서 목록, 현재 시각)를 골라 쓰며 답한다.
+     * 스트리밍 없이 한 번에 응답하고, 도구를 쓴 단계(steps)를 함께 돌려준다.
+     */
+    @PostMapping("/agent")
+    public AgentService.AgentAnswer agent(@RequestBody ChatRequest request, HttpServletRequest http) {
+        return agentService.run(toCommand(request, http));
     }
 
     private static ChatCommand toCommand(ChatRequest request, HttpServletRequest http) {

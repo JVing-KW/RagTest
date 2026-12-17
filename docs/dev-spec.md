@@ -59,7 +59,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `config/RagProperties.java` | `rag.top-k`, `rag.similarity-threshold` 바인딩 |
 | `config/CorsConfig.java` | `/api/**` CORS 허용 (GET, POST, DELETE) |
 | `config/AdminAuth.java` | 관리자 토큰 확인 |
-| `service/DocumentIngestionService.java` | 청크 분할 → 임베딩 → 저장 |
+| `service/DocumentIngestionService.java` | 원본 저장(버전·해시) → 같은 이름의 이전 청크 교체 → 청크 분할 → 임베딩 → 저장 (한 트랜잭션) |
+| `document/DocumentRaw.java`, `document/DocumentRawRepository.java` | 문서 원본 엔티티와 저장소 |
 | `service/RagService.java` | 질문 → 답변 + 출처, `chat_log` 저장 (실패도 기록) |
 | `chat/ChatLog.java`, `chat/ChatLogRepository.java` | 질문 기록 엔티티와 저장소 |
 | `controller/RagController.java` | 질문 (`/api/chat`, `/api/chat/stream`, `/api/agent`), 빈 질문 400, 사용자 IP 추출 |
@@ -73,8 +74,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 ### API
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
-| POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "chunks"}` |
-| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | `{"source", "chunks"}` |
+| POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "version", "chunks", "replacedChunks", "status"}` |
+| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | 위와 같음. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦) |
 | POST | `/api/chat` | `{"question", "model"?, "messages"?}` | `{"answer", "sources"}` (`chat_log`에 저장) |
 | POST | `/api/chat/stream` | 위와 같음 | SSE: `meta`, `sources`, `thinking`, `delta`, `done`, `error` |
 | POST | `/api/agent` | 위와 같음 | `{"answer", "steps", "sources", "model", "elapsedMs"}` (도구를 쓰는 에이전트, `docs/agent-study/README.md`) |
@@ -104,6 +105,17 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 ## 4. 데이터베이스
 
+### 문서 등록과 버전
+같은 이름의 문서를 다시 올리면 다음 순서로 처리합니다 (`DocumentIngestionService`).
+1. 내용을 정규화(BOM 제거, 줄바꿈 통일, 줄 끝 공백 제거, NFC)하고 SHA-256 해시를 계산
+2. 최신 원본과 해시가 같고 청크도 있으면 아무것도 하지 않음 (`UNCHANGED`)
+3. 청크를 먼저 만들어 보고, 0개면 400으로 거절 (너무 짧은 내용)
+4. 해시가 다르면 새 버전으로 원본 저장, 이전 버전은 `is_latest=false`
+5. 같은 이름의 기존 청크를 모두 지우고 새 청크 저장 (청크 메타데이터에 `version`, `content_hash`)
+
+3~5는 한 트랜잭션이라 임베딩(Ollama)이 실패하면 원본 저장과 기존 청크 삭제가 함께 취소됩니다 (2026-12-17 RDS에서 확인).
+관리 화면에서 문서를 지워도 원본은 남고, 같은 내용을 다시 올리면 버전을 그대로 두고 청크만 다시 만듭니다 (`RESTORED`).
+
 | 항목 | 값 |
 |---|---|
 | DBMS | PostgreSQL 18.3 (AWS RDS, ap-southeast-2) |
@@ -111,6 +123,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 테이블 | `vector_store_bge_m3`: 문서 청크 (`id` uuid, `content` text, `metadata` json, `embedding` vector(1024), HNSW 인덱스). Spring AI가 자동 생성. 이름은 `VECTOR_TABLE` |
 | | `vector_store`: 예전 `nomic-embed-text`(768차원) 데이터. 앱은 쓰지 않고 되돌릴 때를 위해 남겨 둠 |
 | | `chat_log`: 질문 기록 (`question`, `answer`, `sources` text[], `elapsed_ms`, `client_ip`, `error`, `created_at`). JPA `ddl-auto=update`로 자동 생성 |
+| | `document_raw`: 업로드한 문서 원본, 버전마다 한 행 (`doc_key`, `version`, `content`, `content_hash` SHA-256, `is_latest`, `loaded_at`). JPA로 자동 생성 |
 | 접속 | SSL 필수 (`sslmode=require`), 접속 정보는 `.env` |
 | 현재 데이터 | 문서 6개, 140개 청크 (2026-12-15) |
 

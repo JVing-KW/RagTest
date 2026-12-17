@@ -1,5 +1,6 @@
 package com.example.ragtest.service;
 
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.List;
 
@@ -64,6 +65,26 @@ public class DocumentQueryService {
     /** 문서의 청크를 모두 지우고 지운 수를 반환한다 */
     public int delete(String documentId) {
         return jdbc.update("delete from %s where %s = ?".formatted(table, DOC_ID), documentId);
+    }
+
+    /** 이름(source)이 같은 청크 수. 이름은 NFC 로 비교하되, 예전에 NFD 로 들어간 청크도 함께 센다 */
+    public int countBySource(String source) {
+        Integer n = jdbc.queryForObject("select count(*) from %s where metadata->>'source' in (?, ?)".formatted(table),
+                Integer.class, nfc(source), nfd(source));
+        return n == null ? 0 : n;
+    }
+
+    /** 이름(source)이 같은 청크를 모두 지우고 지운 수를 반환한다 (새 버전으로 교체할 때) */
+    public int deleteBySource(String source) {
+        return jdbc.update("delete from %s where metadata->>'source' in (?, ?)".formatted(table), nfc(source), nfd(source));
+    }
+
+    private static String nfc(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFC);
+    }
+
+    private static String nfd(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFD);
     }
 
     public record DocumentSummary(String id, String source, int chunks, long chars, Instant uploadedAt) {

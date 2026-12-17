@@ -1,7 +1,7 @@
 <script setup>
 import { nextTick, ref, watch } from 'vue'
 import { uploadDocument } from '../api'
-import { toast } from '../utils'
+import { ingestMessage, toast } from '../utils'
 import Icon from './Icon.vue'
 
 // 입력창: Enter 전송, Shift+Enter 줄바꿈, 생성 중에는 중지 버튼. + 버튼으로 문서를 지식에 바로 등록
@@ -44,7 +44,7 @@ async function onFiles(e) {
   try {
     for (const f of files) {
       const res = await uploadDocument(f)
-      toast(`"${res.source}" 등록 완료 (${res.chunks}개 청크)`)
+      toast(ingestMessage(res))
     }
   } catch (err) {
     toast(`문서 등록 실패: ${err.message}`, 'error')

@@ -42,6 +42,21 @@ export function toast(message, type = 'info') {
   }, 3000)
 }
 
+/** 문서 등록 결과 안내 문구 ({ source, version, chunks, replacedChunks, status }) */
+export function ingestMessage(res) {
+  const name = `"${res.source}"`
+  switch (res.status) {
+    case 'UNCHANGED':
+      return `${name} 내용이 같아 그대로 둡니다 (v${res.version}, ${res.chunks}개 청크)`
+    case 'UPDATED':
+      return `${name} 새 버전 v${res.version}으로 교체 (청크 ${res.replacedChunks}개 → ${res.chunks}개)`
+    case 'RESTORED':
+      return `${name} 청크를 다시 만들었습니다 (v${res.version}, ${res.chunks}개 청크)`
+    default:
+      return `${name} 등록 완료 (v${res.version ?? 1}, ${res.chunks}개 청크)`
+  }
+}
+
 // ---------------------------------------------------------------- 형식
 
 export function formatBytes(n) {

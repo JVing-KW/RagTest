@@ -63,26 +63,27 @@ public class DocumentController {
         return Map.of("id", id, "deletedChunks", deleted);
     }
 
-    /** JSON으로 텍스트 문서 추가: {"source": "메모", "content": "..."} */
+    /**
+     * JSON으로 텍스트 문서 추가: {"source": "메모", "content": "..."}.
+     * 같은 이름이 이미 있으면 내용이 바뀐 경우에만 새 버전으로 교체한다 (응답의 status 참고).
+     */
     @PostMapping
-    public Map<String, Object> addDocument(@RequestBody DocumentRequest request) {
+    public DocumentIngestionService.IngestResult addDocument(@RequestBody DocumentRequest request) {
         if (request.content() == null || request.content().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "content 가 비어 있습니다");
         }
-        int chunks = ingestionService.ingest(request.content(), request.source());
-        return Map.of("source", request.source() == null ? "" : request.source(), "chunks", chunks);
+        return ingestionService.ingest(request.content(), request.source());
     }
 
-    /** .txt / .md 파일 업로드 */
+    /** .txt / .md 파일 업로드. 같은 이름이면 내용이 바뀐 경우에만 새 버전으로 교체한다 */
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public Map<String, Object> upload(@RequestParam("file") MultipartFile file) throws IOException {
+    public DocumentIngestionService.IngestResult upload(@RequestParam("file") MultipartFile file) throws IOException {
         String source = file.getOriginalFilename();
         String content = new String(file.getBytes(), StandardCharsets.UTF_8);
         if (content.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "빈 파일입니다");
         }
-        int chunks = ingestionService.ingest(content, source);
-        return Map.of("source", source == null ? "" : source, "chunks", chunks);
+        return ingestionService.ingest(content, source);
     }
 
     public record DocumentRequest(String source, String content) {

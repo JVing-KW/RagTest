@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { addDocument, deleteDocument, getDocument, listDocuments, uploadDocument } from '../api'
 import Icon from '../components/Icon.vue'
 import { settings } from '../stores/settings'
-import { formatDateTime, toast } from '../utils'
+import { formatDateTime, ingestMessage, toast } from '../utils'
 
 // 지식(문서) 관리: 목록, 파일 업로드(끌어다 놓기), 텍스트 붙여넣기, 청크 보기, 삭제(관리자)
 defineProps({ sidebarOpen: Boolean })
@@ -55,7 +55,7 @@ async function uploadFiles(files) {
   try {
     for (const f of list) {
       const res = await uploadDocument(f)
-      toast(`"${res.source}" 등록 완료 (${res.chunks}개 청크)`)
+      toast(ingestMessage(res))
     }
     await load()
   } catch (e) {
@@ -80,7 +80,7 @@ async function addText() {
   uploading.value = true
   try {
     const res = await addDocument(textName.value.trim() || '메모', textBody.value)
-    toast(`"${res.source}" 등록 완료 (${res.chunks}개 청크)`)
+    toast(ingestMessage(res))
     textOpen.value = false
     textName.value = ''
     textBody.value = ''

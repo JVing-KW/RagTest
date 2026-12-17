@@ -95,12 +95,12 @@ export function getDocument(id) {
   return request(`/api/documents/${encodeURIComponent(id)}`)
 }
 
-/** 텍스트 문서 등록 → { source, chunks } */
+/** 텍스트 문서 등록 → { source, version, chunks, replacedChunks, status } (같은 이름은 바뀐 경우에만 새 버전) */
 export function addDocument(source, content) {
   return request('/api/documents', json({ source, content }))
 }
 
-/** .txt / .md 파일 업로드 → { source, chunks } */
+/** .txt / .md 파일 업로드 → { source, version, chunks, replacedChunks, status } */
 export function uploadDocument(file) {
   const form = new FormData()
   form.append('file', file)

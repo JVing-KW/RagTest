@@ -20,8 +20,8 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.example.ragtest.config.AdminAuth;
-import com.example.ragtest.llm.OllamaHealth;
 import com.example.ragtest.service.DocumentIngestionService;
+import com.example.ragtest.service.IngestQueueService;
 import com.example.ragtest.service.DocumentQueryService;
 
 import lombok.RequiredArgsConstructor;
@@ -35,7 +35,7 @@ public class DocumentController {
     private final DocumentIngestionService ingestionService;
     private final DocumentQueryService queryService;
     private final AdminAuth adminAuth;
-    private final OllamaHealth ollamaHealth;
+    private final IngestQueueService queueService;
 
     /** 등록된 문서 목록 (최근 등록 순) */
     @GetMapping
@@ -74,8 +74,7 @@ public class DocumentController {
         if (request.content() == null || request.content().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "content 가 비어 있습니다");
         }
-        requireEmbedding();
-        return ingestionService.ingest(request.content(), request.source());
+        return ingest(request.content(), request.source());
     }
 
     /** .txt / .md 파일 업로드. 같은 이름이면 내용이 바뀐 경우에만 새 버전으로 교체한다 */
@@ -86,17 +85,34 @@ public class DocumentController {
         if (content.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "빈 파일입니다");
         }
-        requireEmbedding();
+        return ingest(content, source);
+    }
+
+    /**
+     * 청크가 적으면 바로 임베딩·저장하고(Colab 필요), 많으면(기본 9개 이상 ≈ A4 3장) 원본을 저장하면서
+     * 배치 대기열에 넣고 status=QUEUED, jobId 로 응답한다. 처리는 배치 서버(ragbatch)가 정해진 시간에 한다.
+     */
+    private DocumentIngestionService.IngestResult ingest(String content, String source) {
         return ingestionService.ingest(content, source);
     }
 
-    /** 문서 등록은 임베딩(Colab 의 bge-m3)이 필요하다. 꺼져 있으면 500 대신 이유를 알려 준다 */
-    private void requireEmbedding() {
-        if (!ollamaHealth.isUp()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "임베딩 서버(Colab)가 꺼져 있어 지금은 문서를 등록할 수 없습니다");
-        }
+    /** 최근 배치 대기열 (최신 순) */
+    @GetMapping("/jobs")
+    public List<IngestQueueService.JobView> jobs(@RequestParam(defaultValue = "10") int limit) {
+        return queueService.recent(Math.clamp(limit, 1, 50));
     }
+
+    @GetMapping("/jobs/{jobId}")
+    public IngestQueueService.JobView job(@PathVariable long jobId) {
+        return queueService.get(jobId);
+    }
+
+    /** 실패한 작업을 다시 대기열에 넣는다. 다음 배치 때 커밋한 청크 다음부터 이어서 처리된다 */
+    @PostMapping("/jobs/{jobId}/restart")
+    public IngestQueueService.JobView restart(@PathVariable long jobId) {
+        return queueService.retry(jobId);
+    }
+
 
     public record DocumentRequest(String source, String content) {
     }

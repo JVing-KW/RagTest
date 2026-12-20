@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { addDocument, deleteDocument, getDocument, listDocuments, uploadDocument } from '../api'
+import { addDocument, deleteDocument, getDocument, listDocuments, listIngestJobs, restartIngestJob, uploadDocument } from '../api'
 import Icon from '../components/Icon.vue'
 import { settings } from '../stores/settings'
 import { formatDateTime, ingestMessage, toast } from '../utils'
@@ -43,7 +43,46 @@ async function load() {
   } finally {
     loading.value = false
   }
+  loadJobs()
 }
+
+// ---------------------------------------------------------------- 배치 작업 (큰 문서의 임베딩·저장)
+const jobs = ref([])
+const JOB_LABEL = { PENDING: '대기', RUNNING: '처리 중', COMPLETED: '완료', FAILED: '실패', CANCELED: '취소' }
+const isActive = (j) => j.status === 'PENDING' || j.status === 'RUNNING'
+// 대기·처리 중인 작업과 최근 사흘 안의 작업만 보여 준다
+const recentJobs = computed(() =>
+  jobs.value.filter((j) => isActive(j) || Date.now() - new Date(j.createdAt).getTime() < 3 * 86_400_000),
+)
+let jobTimer = null
+
+async function loadJobs() {
+  try {
+    const before = jobs.value.filter(isActive).length
+    jobs.value = await listIngestJobs(10)
+    const active = jobs.value.filter(isActive).length
+    // 진행 중인 작업이 끝나면 문서 목록도 새로 고친다
+    if (before > active) docs.value = await listDocuments()
+    clearTimeout(jobTimer)
+    // 처리 중이면 3초마다, 대기 중이면(정해진 시간까지 기다림) 1분마다 확인
+    if (jobs.value.some((j) => j.status === 'RUNNING')) jobTimer = setTimeout(loadJobs, 3000)
+    else if (active) jobTimer = setTimeout(loadJobs, 60_000)
+  } catch {
+    // 배치 목록을 못 불러와도 문서 화면은 그대로 쓴다
+  }
+}
+
+async function restartJob(job) {
+  try {
+    await restartIngestJob(job.id)
+    toast(`"${job.source}" 작업을 다시 대기열에 넣었습니다. 다음 배치 때 이어서 처리합니다`)
+    loadJobs()
+  } catch (e) {
+    toast(`재시작 실패: ${e.message}`, 'error')
+  }
+}
+
+onUnmounted(() => clearTimeout(jobTimer))
 
 async function uploadFiles(files) {
   const list = [...files].filter((f) => /\.(txt|md)$/i.test(f.name))
@@ -172,6 +211,24 @@ onMounted(async () => {
       >
         <Icon name="upload" :size="22" />
         <span>{{ uploading ? '등록하는 중…' : '.txt / .md 파일을 여기에 끌어다 놓거나 클릭해서 고르세요' }}</span>
+      </div>
+
+      <div v-if="recentJobs.length" class="card job-list">
+        <strong class="job-title">배치 대기열 <span class="meta">청크가 많은 문서는 배치 서버가 정해진 시간에 나눠서 임베딩·저장합니다</span></strong>
+        <div v-for="j in recentJobs" :key="j.id" class="job-row">
+          <span class="job-status" :class="j.status.toLowerCase()">{{ JOB_LABEL[j.status] ?? j.status }}</span>
+          <div class="job-main">
+            <span>#{{ j.id }} {{ j.source }} <span class="meta">v{{ j.version }}</span></span>
+            <div class="job-bar"><div :style="{ width: `${j.total ? (100 * j.written) / j.total : 0}%` }" /></div>
+            <span class="meta">
+              {{ j.written }} / {{ j.total }} 청크 · {{ formatDateTime(j.createdAt) }}<template v-if="j.attempts > 1"> · {{ j.attempts }}번째 시도</template>
+              <template v-if="j.error"> · {{ j.error }}</template>
+            </span>
+          </div>
+          <button v-if="j.status === 'FAILED' && j.id === Math.max(...jobs.filter((x) => x.source === j.source).map((x) => x.id))" class="btn" @click="restartJob(j)">
+            <Icon name="refresh" :size="14" /> 다시 대기열에
+          </button>
+        </div>
       </div>
 
       <div class="list-toolbar">

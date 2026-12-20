@@ -50,6 +50,8 @@ export function ingestMessage(res) {
       return `${name} 내용이 같아 그대로 둡니다 (v${res.version}, ${res.chunks}개 청크)`
     case 'UPDATED':
       return `${name} 새 버전 v${res.version}으로 교체 (청크 ${res.replacedChunks}개 → ${res.chunks}개)`
+    case 'QUEUED':
+      return `${name} 청크 ${res.chunks}개로 커서 배치 대기열 #${res.jobId}에 넣었습니다. 배치 서버가 정해진 시간에 처리합니다`
     case 'RESTORED':
       return `${name} 청크를 다시 만들었습니다 (v${res.version}, ${res.chunks}개 청크)`
     default:

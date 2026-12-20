@@ -383,6 +383,20 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inh
 .doc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .doc-main strong { color: var(--text); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* 배치 작업 (지식 화면) */
+.job-list { display: flex; flex-direction: column; gap: 10px; }
+.job-title { font-size: 14px; display: flex; gap: 8px; align-items: baseline; }
+.job-row { display: flex; align-items: center; gap: 12px; }
+.job-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.job-main .meta { overflow-wrap: anywhere; }
+.job-bar { height: 6px; border-radius: 3px; background: var(--bg-hover); overflow: hidden; }
+.job-bar > div { height: 100%; background: var(--accent); transition: width 0.4s; }
+.job-status { flex: none; min-width: 52px; text-align: center; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-hover); color: var(--text-soft); }
+.job-status.running { background: var(--warn-soft); color: var(--warn); }
+.job-status.canceled { opacity: 0.6; }
+.job-status.completed { background: var(--ok-soft); color: var(--ok); }
+.job-status.failed { background: var(--danger-soft); color: var(--danger); }
+
 .log-table { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; font-size: 14px; }
 .log-row { display: grid; grid-template-columns: 130px 1fr 110px 64px 120px; gap: 10px; padding: 10px 14px; align-items: center; cursor: pointer; }
 .log-row + .log-row, .log-detail + .log-row { border-top: 1px solid var(--border); }

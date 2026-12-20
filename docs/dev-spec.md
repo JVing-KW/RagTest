@@ -51,6 +51,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `spring-ai-starter-model-ollama` | 채팅 모델 + 임베딩 모델 |
 | `spring-ai-starter-vector-store-pgvector` | 벡터 저장소 (`PgVectorStore`) |
 | `spring-ai-vector-store-advisor` | `QuestionAnswerAdvisor` (RAG 검색 + 프롬프트 삽입) |
+| `com.anthropic:anthropic-java` | Colab 이 꺼졌을 때 쓰는 예비 답변 모델 (Claude) |
 
 ### 소스 구성
 | 파일 | 역할 |
@@ -61,6 +62,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `config/AdminAuth.java` | 관리자 토큰 확인 |
 | `service/DocumentIngestionService.java` | 원본 저장(버전·해시) → 같은 이름의 이전 청크 교체 → 청크 분할 → 임베딩 → 저장 (한 트랜잭션) |
 | `document/DocumentRaw.java`, `document/DocumentRawRepository.java` | 문서 원본 엔티티와 저장소 |
+| `document/IngestRequest.java`, `document/IngestRequestRepository.java` | 큰 문서 배치 대기열(`ingest_request`) 엔티티와 저장소 |
+| `service/IngestQueueService.java` | 대기열 넣기·조회·다시 넣기, 같은 문서의 이전 대기 요청 취소 |
 | `service/RagService.java` | 질문 → 답변 + 출처, `chat_log` 저장 (실패도 기록) |
 | `chat/ChatLog.java`, `chat/ChatLogRepository.java` | 질문 기록 엔티티와 저장소 |
 | `controller/RagController.java` | 질문 (`/api/chat`, `/api/chat/stream`, `/api/agent`), 빈 질문 400, 사용자 IP 추출 |
@@ -77,7 +80,9 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
 | POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "version", "chunks", "replacedChunks", "status"}` |
-| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | 위와 같음. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦) |
+| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | 위와 같음 + `jobId`. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦), `QUEUED`(청크가 많아 배치 대기열 `jobId` 에 넣음). 같은 문서를 배치 서버가 처리 중이면 409. 작은 문서는 Colab 이 꺼져 있으면 503 |
+| GET | `/api/documents/jobs?limit`, `/api/documents/jobs/{id}` | - | 배치 대기열 `{id, source, version, status, written, total, attempts, createdAt, startedAt, endedAt, error}`. `status`: `PENDING` `RUNNING` `COMPLETED` `FAILED` `CANCELED` |
+| POST | `/api/documents/jobs/{id}/restart` | - | 실패한 요청을 다시 `PENDING` 으로. 다음 배치 때 커밋한 청크 다음부터 이어서 처리. 같은 문서의 가장 최근 요청만 가능, 아니면 409 |
 | POST | `/api/chat` | `{"question", "model"?, "messages"?}` | `{"answer", "sources"}` (`chat_log`에 저장) |
 | POST | `/api/chat/stream` | 위와 같음 | SSE: `meta`, `sources`, `thinking`, `delta`, `done`, `error` |
 | POST | `/api/agent` | 위와 같음 | `{"answer", "steps", "sources", "model", "elapsedMs"}` (도구를 쓰는 에이전트, `docs/agent-study/README.md`) |
@@ -131,6 +136,24 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 
 3~5는 한 트랜잭션이라 임베딩(Ollama)이 실패하면 원본 저장과 기존 청크 삭제가 함께 취소됩니다 (2026-12-17 RDS에서 확인).
 관리 화면에서 문서를 지워도 원본은 남고, 같은 내용을 다시 올리면 버전을 그대로 두고 청크만 다시 만듭니다 (`RESTORED`).
+청크 id 는 (문서 이름, 버전, 순번)의 UUID 라서 같은 청크를 다시 넣으면 덮어씁니다(upsert). 재시작·재업로드해도 중복되지 않습니다.
+
+### 큰 문서는 배치 서버로 ([ragbatch](https://github.com/JVing-KW/ragbatch))
+청크가 `INGEST_BATCH_MIN_CHUNKS`(기본 9개 ≈ 한글 A4 3장, 청크 1개 ≈ 600자) 이상이면 위 5번을 바로 하지 않습니다.
+
+1. RagTest: 원본을 저장하면서 대기열 `ingest_request` 에 `PENDING` 으로 넣고 바로 `QUEUED` + `jobId` 로 응답. 임베딩이 필요 없어서 **Colab 이 꺼져 있어도 올릴 수 있음**
+2. ragbatch (Mac, 매일 21:00): Mac 의 Ollama `bge-m3` 가 응답하면 `PENDING` 을 가져가(`RUNNING`) Spring Batch 로 처리
+   - `embedStep`: 원본을 RagTest 와 같은 규칙으로 청크로 나눠 10개씩 임베딩 → 저장 → 커밋
+   - `cleanupStep`: 새 버전 청크가 모두 들어간 뒤 같은 문서의 이전 버전 청크 삭제
+3. 결과를 `COMPLETED` / `FAILED`(원인) 로 기록. RagTest 지식 화면이 대기열을 보여 줌
+
+- 두 서버는 RDS 만 함께 쓰고 서로 직접 호출하지 않습니다
+- 처리 전까지, 그리고 도중에 실패해도 이전 버전 청크가 남아 있어 검색은 계속됩니다 (처리 중에는 이전·새 버전 청크가 함께 검색될 수 있음)
+- "다시 대기열에"(`POST /api/documents/jobs/{id}/restart`)를 누르면 다음 실행 때 마지막으로 커밋한 묶음 다음부터 이어 갑니다
+- 같은 문서의 새 버전이 들어오면 아직 처리하지 않은 이전 요청은 `CANCELED`. 작은 새 버전을 바로 저장할 때도 마찬가지
+- 같은 내용을 다시 올렸는데 청크가 모자라면(실패한 배치) `UNCHANGED` 가 아니라 다시 대기열에 넣습니다
+- 청크 규칙(`chunksOf`)을 바꾸면 ragbatch 의 `ChunkSplitter` 도 같이 바꿔야 합니다 (ragbatch 테스트가 기대값으로 비교)
+- 확인 (2026-12-21, 두 서버 + 가짜 임베딩 서버 + 별도 테스트 테이블): Colab 꺼짐에도 대기열 등록, 30청크 저장 후 실패 → 다시 넣기 → Ollama 꺼진 실행은 미룸 → 켜진 실행에서 나머지 33개만 처리
 
 | 항목 | 값 |
 |---|---|
@@ -140,6 +163,8 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 | | `vector_store`: 예전 `nomic-embed-text`(768차원) 데이터. 앱은 쓰지 않고 되돌릴 때를 위해 남겨 둠 |
 | | `chat_log`: 질문 기록 (`question`, `answer`, `sources` text[], `elapsed_ms`, `client_ip`, `error`, `created_at`). JPA `ddl-auto=update`로 자동 생성 |
 | | `document_raw`: 업로드한 문서 원본, 버전마다 한 행 (`doc_key`, `version`, `content`, `content_hash` SHA-256, `is_latest`, `loaded_at`). JPA로 자동 생성 |
+| | `ingest_request`: 큰 문서 배치 대기열 (`doc_key`, `version`, `total_chunks`, `status`, `attempts`, `error`, `requested_at`, `started_at`, `finished_at`). JPA로 자동 생성 |
+| | `batch_job_instance`, `batch_job_execution`(+`_params`, `_context`), `batch_step_execution`(+`_context`): ragbatch 의 Spring Batch 실행 이력. ragbatch 가 자동 생성 |
 | 접속 | SSL 필수 (`sslmode=require`), 접속 정보는 `.env` |
 | 현재 데이터 | 문서 6개, 140개 청크 (2026-12-15) |
 
@@ -190,6 +215,7 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 | `VECTOR_TABLE` | 백엔드 | vector_store_bge_m3 |
 | `RAG_SIMILARITY_THRESHOLD` | 백엔드 | 0.4 |
 | `AGENT_MAX_STEPS` | 백엔드 | 4 (에이전트 도구 사용 반복 한도) |
+| `INGEST_BATCH_MIN_CHUNKS` | 백엔드 | 9 (청크가 이 수 이상이면 배치 대기열로) |
 | `ANTHROPIC_API_KEY` | 백엔드 | (빈값 = 예비 모델 꺼짐). Colab 이 꺼져 있을 때만 Claude API 로 답함, 사용량만큼 과금 |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `ANTHROPIC_MAX_TOKENS` | 백엔드 | claude-opus-5-5, medium, 4096 |
 | `ANTHROPIC_DAILY_LIMIT_PER_IP`, `ANTHROPIC_DAILY_LIMIT_TOTAL` | 백엔드 | 20, 200 (한국 시간 하루 기준 예비 모델 사용 한도, 서버 재시작 시 초기화) |

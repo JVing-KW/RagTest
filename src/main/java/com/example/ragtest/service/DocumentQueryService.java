@@ -75,6 +75,14 @@ public class DocumentQueryService {
     }
 
     /** 이름(source)이 같은 청크를 모두 지우고 지운 수를 반환한다 (새 버전으로 교체할 때) */
+    /** 이 문서의 청크 중 metadata.version 이 주어진 버전인 것의 수 */
+    public int countBySourceAndVersion(String source, int version) {
+        Integer n = jdbc.queryForObject(
+                "select count(*) from %s where metadata->>'source' in (?, ?) and metadata->>'version' = ?".formatted(table),
+                Integer.class, nfc(source), nfd(source), String.valueOf(version));
+        return n == null ? 0 : n;
+    }
+
     public int deleteBySource(String source) {
         return jdbc.update("delete from %s where metadata->>'source' in (?, ?)".formatted(table), nfc(source), nfd(source));
     }

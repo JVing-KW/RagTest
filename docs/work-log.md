@@ -502,6 +502,18 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
   - Mac에서 만든 벡터와 Colab에서 만든 기존 벡터의 코사인 유사도는 0.99997 이상이라 같은 모델로 봐도 된다. 다시 임베딩할 필요가 없다.
 - ragbatch는 `deploy/install-mac.sh`로 Ollama와 함께 로그인할 때마다 자동으로 켜지게(launchd) 했다. Mac이 잠자기 상태이면 그 시각 실행은 건너뛴다(`deploy/run-now.sh`로 바로 처리 가능).
 
+### 배포와 실제 확인, ragbatch 저장소
+- RagTest `767c915`를 EC2에 배포했다(백업 `/opt/ragtest/app.jar.bak-20261221`). `ingest_request` 테이블은 서버가 켜질 때 만들어졌다.
+- 실제 사이트에 17청크 시험 문서를 올림 → `PENDING` → Mac에서 `run-now.sh` → 39초 만에 `COMPLETED` 17/17 → 벡터 검색에서 시험 문서 청크가 상위 4개로 나오고 기존 문서 검색도 그대로. 확인 후 시험 문서와 배치 기록을 지웠다(실제 데이터 13개 문서·443청크 유지).
+- Mac에서 ragbatch는 시작에 약 2분 걸린다(Java가 Intel용이라 Rosetta로 실행).
+- ragbatch를 GitHub 새 저장소(`JVing-KW/ragbatch`, 공개)에 올렸다. `.env`(DB 비밀번호)는 올라가지 않은 것을 확인했다.
+
+### 커밋 이메일을 GitHub noreply 주소로 변경
+- 공개 저장소는 누구나 커밋 기록에서 작성자 이메일을 볼 수 있다. 기존 커밋에는 개인 이메일이 남아 있었다.
+- 전역 git 설정(`git config --global user.email`)을 GitHub noreply 주소(`<ID>+JVing-KW@users.noreply.github.com`)로 바꿨다. 이 Mac의 모든 저장소(RagTest, ragbatch)에 적용되고, 작성자 이름은 그대로다.
+- 이미 올라간 커밋은 기록을 다시 써야 바뀌므로 그대로 두었다.
+- 권장: GitHub Settings → Emails에서 "Block command line pushes that expose my email"을 켜 두면 개인 이메일로 된 커밋은 푸시가 거부된다.
+
 ---
 
 ## 다음 할 일
@@ -518,5 +530,5 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 11. `bge-m3`로 문제가 없으면 예전 `vector_store` 테이블, 서버 백업 파일, 노트북의 `nomic-embed-text` 정리
 12. 대화에 노출된 Anthropic API 키를 새로 발급받아 로컬·서버 `.env` 교체
 13. Colab이 켜졌을 때 실제 모델로 `/api/agent`와 문서 버전 업로드 확인
-14. ragbatch 첫 실제 실행 확인 (큰 문서를 올리고 저녁 9시 또는 `deploy/run-now.sh`)
+14. ragbatch 저녁 9시 자동 실행 확인 (실제 큰 문서를 올린 뒤 다음 날 `~/Library/Logs/ragbatch.log` 확인)
 15. Colab이 꺼져도 질문 검색을 벡터로 하려면 질문 임베딩도 Colab 밖(임베딩 API 등)으로 옮기는 방안 검토

@@ -220,6 +220,19 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 
 ---
 
+## 8-1. nginx 보호 (`deploy/nginx-ragtest.conf`)
+
+바꾼 뒤 `deploy/deploy.sh --nginx` 로 반영합니다 (`nginx -t` 가 실패하면 이전 설정으로 되돌림).
+
+| 항목 | 설정 |
+|---|---|
+| 스캐너 경로 | `/boaform`, `/cgi-bin`, `wp-*`, `.php`·`.env`·`.git` 등 → 응답 없이 연결 끊기(444) |
+| 질문 API (`/api/chat`, `/api/chat/stream`, `/api/agent`) | IP 당 분당 10회 + 순간 5회 |
+| 문서 등록·삭제 (POST/DELETE `/api/documents`) | IP 당 분당 6회 + 순간 3회 |
+| 그 밖의 API | IP 당 초당 10회 + 순간 20회 |
+| 동시 연결 | IP 당 20개 |
+| 한도 초과 | 429 + JSON `{"status":429,"message":"요청이 너무 많습니다..."}` |
+
 ## 9. 현재 상태와 알려진 문제
 
 | 항목 | 상태 |

@@ -6,6 +6,7 @@
 #   deploy/deploy.sh             백엔드 + 프론트 빌드 후 배포
 #   deploy/deploy.sh --backend   백엔드만 배포
 #   deploy/deploy.sh --frontend  프론트만 배포
+#   deploy/deploy.sh --nginx     nginx 설정(nginx-ragtest.conf)만 반영 (문법 오류면 이전 설정으로 되돌림)
 #
 # 접속 정보는 deploy/deploy.env 에 둔다 (deploy.env.example 참고).
 set -euo pipefail
@@ -33,6 +34,21 @@ setup() {
   ssh_run "mkdir -p ~/ragtest-setup"
   scp_to deploy/setup-ec2.sh deploy/ragtest.service deploy/nginx-ragtest.conf "$REMOTE:~/ragtest-setup/"
   ssh_run "bash ~/ragtest-setup/setup-ec2.sh"
+}
+
+deploy_nginx() {
+  echo "==> nginx 설정 반영"
+  scp_to deploy/nginx-ragtest.conf "$REMOTE:/tmp/ragtest-nginx.conf"
+  ssh_run 'set -e
+    sudo cp -p /etc/nginx/conf.d/ragtest.conf /tmp/ragtest-nginx.conf.prev
+    sudo cp /tmp/ragtest-nginx.conf /etc/nginx/conf.d/ragtest.conf
+    if sudo nginx -t 2>/tmp/ragtest-nginx-test.log; then
+      sudo systemctl reload nginx && echo "    nginx 다시 읽음"
+    else
+      cat /tmp/ragtest-nginx-test.log
+      sudo cp -p /tmp/ragtest-nginx.conf.prev /etc/nginx/conf.d/ragtest.conf
+      echo "!! nginx 설정 오류: 이전 설정으로 되돌렸습니다"; exit 1
+    fi'
 }
 
 upload_env() {
@@ -86,6 +102,7 @@ case "${1:-all}" in
   --env)      upload_env ;;
   --backend)  deploy_backend ;;
   --frontend) deploy_frontend ;;
+  --nginx)    deploy_nginx ;;
   all)        deploy_backend; deploy_frontend ;;
   *) sed -n '2,10p' "$0"; exit 1 ;;
 esac

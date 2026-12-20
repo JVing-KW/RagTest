@@ -24,6 +24,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.example.ragtest.chat.ChatLog;
 import com.example.ragtest.chat.ChatLogRepository;
+import com.example.ragtest.config.RagConfig;
+import com.example.ragtest.config.RagProperties;
+import com.example.ragtest.llm.ClaudeFallback;
+import com.example.ragtest.llm.OllamaHealth;
 
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -43,18 +47,36 @@ public class RagService {
     private final ChatClient ragChatClient;
     private final ChatLogRepository chatLogRepository;
     private final String defaultModel;
+    private final OllamaHealth ollamaHealth;
+    private final ClaudeFallback claude;
+    private final DocumentQueryService documentQueryService;
+    private final RagProperties ragProperties;
 
     public RagService(ChatClient ragChatClient, ChatLogRepository chatLogRepository,
-                      @Value("${spring.ai.ollama.chat.options.model}") String defaultModel) {
+                      @Value("${spring.ai.ollama.chat.options.model}") String defaultModel,
+                      OllamaHealth ollamaHealth, ClaudeFallback claude,
+                      DocumentQueryService documentQueryService, RagProperties ragProperties) {
         this.ragChatClient = ragChatClient;
         this.chatLogRepository = chatLogRepository;
         this.defaultModel = defaultModel;
+        this.ollamaHealth = ollamaHealth;
+        this.claude = claude;
+        this.documentQueryService = documentQueryService;
+        this.ragProperties = ragProperties;
+    }
+
+    /** Colab(Ollama)이 꺼져 있고 예비 모델이 설정돼 있으면 예비 경로로 답한다 */
+    private boolean useFallback() {
+        return claude.isEnabled() && !ollamaHealth.isUp();
     }
 
     // ------------------------------------------------------------------ 한 번에 응답 (POST /api/chat)
 
     /** 질문에 답하고, 성공이든 실패든 chat_log 에 기록한다. */
     public Answer ask(ChatCommand cmd) {
+        if (useFallback()) {
+            return askFallback(cmd);
+        }
         String model = resolveModel(cmd.model());
         long started = System.currentTimeMillis();
         try {
@@ -85,6 +107,9 @@ public class RagService {
      * 사용자가 중지하면(연결 끊김) 받은 데까지를 "중지됨"으로 기록한다.
      */
     public Flux<ServerSentEvent<Object>> stream(ChatCommand cmd) {
+        if (useFallback()) {
+            return streamFallback(cmd);
+        }
         String model = resolveModel(cmd.model());
         long started = System.currentTimeMillis();
         StringBuilder answer = new StringBuilder();
@@ -133,6 +158,103 @@ public class RagService {
                         "사용자가 중지함", elapsed(started), cmd.clientIp())).subscribe());
 
         return Flux.concat(Flux.just(event("meta", Map.of("model", model))), body);
+    }
+
+    // ------------------------------------------------------------------ 예비 경로 (Colab 꺼짐 → 키워드 검색 + Claude)
+
+    /**
+     * Colab 이 꺼지면 질문 임베딩도 못 하므로 문서는 키워드로 찾고, 답변은 Claude 가 만든다.
+     * 이벤트 형식은 일반 스트리밍과 같다 (meta 의 model 에 예비 모델 이름이 들어간다).
+     */
+    private Flux<ServerSentEvent<Object>> streamFallback(ChatCommand cmd) {
+        String model = fallbackModelName();
+        long started = System.currentTimeMillis();
+        if (!claude.tryAcquire(cmd.clientIp())) {
+            save(ChatLog.failure(model, cmd.question(), null, "예비 모델 하루 사용 한도 초과", 0, cmd.clientIp()));
+            return Flux.just(event("meta", Map.of("model", model)),
+                    event("error", Map.of("message", FALLBACK_LIMIT_MESSAGE)));
+        }
+        List<Document> docs = fallbackDocuments(cmd);
+        List<SourceChunk> sources = docs.stream().map(SourceChunk::from).toList();
+        StringBuilder answer = new StringBuilder();
+        AtomicBoolean recorded = new AtomicBoolean(false);
+
+        Flux<ServerSentEvent<Object>> body = claude
+                .stream(RagConfig.SYSTEM_PROMPT, fallbackHistory(cmd.history()), fallbackPrompt(cmd, docs))
+                .map(text -> {
+                    answer.append(text);
+                    return event("delta", Map.of("text", text));
+                })
+                .concatWith(Mono.defer(() -> {
+                    long ms = elapsed(started);
+                    return record(recorded, ChatLog.success(model, cmd.question(), answer.toString(),
+                            sourceNamesOf(sources), ms, cmd.clientIp()))
+                            .thenReturn(event("done", Map.of("elapsedMs", ms)));
+                }))
+                .onErrorResume(e -> {
+                    log.warn("예비 모델 답변 실패: {}", describe(e));
+                    return record(recorded, ChatLog.failure(model, cmd.question(), answer.toString(), describe(e),
+                            elapsed(started), cmd.clientIp()))
+                            .thenReturn(event("error", Map.of("message", "예비 모델 답변에 실패했습니다")));
+                })
+                .doOnCancel(() -> record(recorded, ChatLog.failure(model, cmd.question(), answer.toString(),
+                        "사용자가 중지함", elapsed(started), cmd.clientIp())).subscribe());
+
+        return Flux.concat(Flux.just(event("meta", Map.of("model", model)), event("sources", sources)), body);
+    }
+
+    private Answer askFallback(ChatCommand cmd) {
+        String model = fallbackModelName();
+        long started = System.currentTimeMillis();
+        if (!claude.tryAcquire(cmd.clientIp())) {
+            save(ChatLog.failure(model, cmd.question(), null, "예비 모델 하루 사용 한도 초과", 0, cmd.clientIp()));
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, FALLBACK_LIMIT_MESSAGE);
+        }
+        List<Document> docs = fallbackDocuments(cmd);
+        List<String> sources = sourceNames(docs);
+        try {
+            String answer = String.join("", claude
+                    .stream(RagConfig.SYSTEM_PROMPT, fallbackHistory(cmd.history()), fallbackPrompt(cmd, docs))
+                    .collectList().block());
+            save(ChatLog.success(model, cmd.question(), answer, sources, elapsed(started), cmd.clientIp()));
+            return new Answer(answer, sources);
+        } catch (RuntimeException e) {
+            save(ChatLog.failure(model, cmd.question(), null, describe(e), elapsed(started), cmd.clientIp()));
+            throw e;
+        }
+    }
+
+    private static final String FALLBACK_LIMIT_MESSAGE =
+            "지금은 답변 서버(Colab)가 꺼져 있고, 예비 모델의 오늘 사용 한도를 모두 썼습니다. 나중에 다시 시도해 주세요.";
+
+    private String fallbackModelName() {
+        return claude.model() + " (예비)";
+    }
+
+    /** 이번 질문 + 직전 질문으로 키워드 검색 */
+    private List<Document> fallbackDocuments(ChatCommand cmd) {
+        try {
+            return documentQueryService.keywordSearch(withPreviousQuestion(cmd), ragProperties.topK());
+        } catch (RuntimeException e) {
+            log.warn("키워드 검색 실패: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** RAG 템플릿에 질문과 검색한 청크를 채운다 (QuestionAnswerAdvisor 가 하는 일을 직접) */
+    private static String fallbackPrompt(ChatCommand cmd, List<Document> docs) {
+        String context = docs.stream()
+                .map(d -> "[문서: " + d.getMetadata().getOrDefault("source", "unknown") + "]\n" + d.getText())
+                .collect(java.util.stream.Collectors.joining("\n\n"));
+        return RagConfig.RAG_TEMPLATE
+                .replace("{query}", cmd.question())
+                .replace("{question_answer_context}", context);
+    }
+
+    private static List<ClaudeFallback.Turn> fallbackHistory(List<ChatCommand.Turn> history) {
+        return historyMessages(history).stream()
+                .map(m -> new ClaudeFallback.Turn(m instanceof AssistantMessage ? "assistant" : "user", m.getText()))
+                .toList();
     }
 
     // ------------------------------------------------------------------ 공통

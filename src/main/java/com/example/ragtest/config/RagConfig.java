@@ -13,7 +13,8 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(RagProperties.class)
 public class RagConfig {
 
-    private static final String SYSTEM_PROMPT = """
+    /** 예비 모델(Claude)도 같은 지시문을 쓴다 */
+    public static final String SYSTEM_PROMPT = """
             당신은 사용자의 질문에 한국어로 답하는 도우미입니다.
             등록된 문서에서 찾은 참고 자료가 주어지면 그 내용을 우선 근거로 삼아 답하세요.
             참고 자료가 없거나 질문과 관련이 없으면 일반 지식으로 답하되,
@@ -23,7 +24,7 @@ public class RagConfig {
 
     // QuestionAnswerAdvisor 기본 템플릿은 "컨텍스트에 없으면 답할 수 없다고 하라"는 규칙이 있어 교체한다.
     // {query}, {question_answer_context} 두 자리표시자는 반드시 있어야 한다.
-    private static final String RAG_TEMPLATE = """
+    public static final String RAG_TEMPLATE = """
             {query}
 
             아래는 등록된 문서에서 검색한 참고 자료입니다. 비어 있으면 관련 문서가 없다는 뜻입니다.

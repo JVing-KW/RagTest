@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.example.ragtest.agent.AgentService;
+import com.example.ragtest.llm.OllamaHealth;
 import com.example.ragtest.service.ChatCommand;
 import com.example.ragtest.service.RagService;
 
@@ -27,6 +28,7 @@ public class RagController {
 
     private final RagService ragService;
     private final AgentService agentService;
+    private final OllamaHealth ollamaHealth;
 
     /** 한 번에 응답: {"question": "...", "model": "선택", "messages": [{"role","content"}, ...]} */
     @PostMapping("/chat")
@@ -46,7 +48,12 @@ public class RagController {
      */
     @PostMapping("/agent")
     public AgentService.AgentAnswer agent(@RequestBody ChatRequest request, HttpServletRequest http) {
-        return agentService.run(toCommand(request, http));
+        ChatCommand cmd = toCommand(request, http);
+        if (!ollamaHealth.isUp()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "답변 서버(Colab)가 꺼져 있어 에이전트를 쓸 수 없습니다");
+        }
+        return agentService.run(cmd);
     }
 
     private static ChatCommand toCommand(ChatRequest request, HttpServletRequest http) {

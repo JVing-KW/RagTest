@@ -20,6 +20,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.example.ragtest.config.AdminAuth;
+import com.example.ragtest.llm.OllamaHealth;
 import com.example.ragtest.service.DocumentIngestionService;
 import com.example.ragtest.service.DocumentQueryService;
 
@@ -34,6 +35,7 @@ public class DocumentController {
     private final DocumentIngestionService ingestionService;
     private final DocumentQueryService queryService;
     private final AdminAuth adminAuth;
+    private final OllamaHealth ollamaHealth;
 
     /** 등록된 문서 목록 (최근 등록 순) */
     @GetMapping
@@ -72,6 +74,7 @@ public class DocumentController {
         if (request.content() == null || request.content().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "content 가 비어 있습니다");
         }
+        requireEmbedding();
         return ingestionService.ingest(request.content(), request.source());
     }
 
@@ -83,7 +86,16 @@ public class DocumentController {
         if (content.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "빈 파일입니다");
         }
+        requireEmbedding();
         return ingestionService.ingest(content, source);
+    }
+
+    /** 문서 등록은 임베딩(Colab 의 bge-m3)이 필요하다. 꺼져 있으면 500 대신 이유를 알려 준다 */
+    private void requireEmbedding() {
+        if (!ollamaHealth.isUp()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "임베딩 서버(Colab)가 꺼져 있어 지금은 문서를 등록할 수 없습니다");
+        }
     }
 
     public record DocumentRequest(String source, String content) {

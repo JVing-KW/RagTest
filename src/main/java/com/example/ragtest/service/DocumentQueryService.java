@@ -79,6 +79,82 @@ public class DocumentQueryService {
         return jdbc.update("delete from %s where metadata->>'source' in (?, ?)".formatted(table), nfc(source), nfd(source));
     }
 
+    /**
+     * 임베딩 없이 하는 키워드 검색 (Colab 이 꺼져 질문을 임베딩할 수 없을 때 쓴다).
+     * 질문에서 뽑은 낱말이 많이 들어 있는 청크부터 돌려준다. score 는 맞은 낱말 수 / 전체 낱말 수.
+     */
+    public List<org.springframework.ai.document.Document> keywordSearch(String query, int topK) {
+        List<String> terms = keywords(query);
+        if (terms.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder hits = new StringBuilder();
+        List<Object> args = new java.util.ArrayList<>();
+        for (String term : terms) {
+            hits.append(hits.isEmpty() ? "" : " + ").append("(case when content ilike ? escape '\\' then 1 else 0 end)");
+            args.add("%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
+        }
+        args.add(topK);
+        String sql = """
+                select * from (
+                    select id::text as id, content,
+                           metadata->>'source' as source,
+                           metadata->>'parent_document_id' as parent_id,
+                           metadata->>'chunk_index' as chunk_index,
+                           (%s) as hits
+                    from %s
+                ) t
+                where hits > 0
+                order by hits desc, length(content)
+                limit ?
+                """.formatted(hits, table);
+        double total = terms.size();
+        return jdbc.query(sql, (rs, i) -> {
+            java.util.Map<String, Object> metadata = new java.util.HashMap<>();
+            metadata.put("source", rs.getString("source") == null ? "unknown" : rs.getString("source"));
+            if (rs.getString("parent_id") != null) {
+                metadata.put("parent_document_id", rs.getString("parent_id"));
+            }
+            if (rs.getString("chunk_index") != null) {
+                metadata.put("chunk_index", Integer.parseInt(rs.getString("chunk_index")));
+            }
+            return org.springframework.ai.document.Document.builder()
+                    .id(rs.getString("id"))
+                    .text(rs.getString("content"))
+                    .metadata(metadata)
+                    .score(rs.getInt("hits") / total)
+                    .build();
+        }, args.toArray());
+    }
+
+    private static final java.util.Set<String> STOPWORDS = java.util.Set.of(
+            "알려줘", "알려주세요", "알려", "뭐야", "뭐지", "무엇", "무엇인가요", "어떤", "어떻게", "대해", "대해서",
+            "해줘", "해주세요", "있어", "있나요", "있는", "누구", "언제", "어디", "무슨", "그리고", "그럼", "정리",
+            "설명", "요약", "the", "and", "what", "how");
+    private static final java.util.regex.Pattern PARTICLE = java.util.regex.Pattern.compile(
+            "(에서|으로|에게|한테|이랑|까지|부터|처럼|보다|의|은|는|이|가|을|를|에|와|과|도|로|랑|만)$");
+
+    /** 질문에서 검색에 쓸 낱말을 뽑는다: 2글자 이상, 조사 떼기, 흔한 말 빼기, 최대 8개 */
+    static List<String> keywords(String query) {
+        if (query == null) {
+            return List.of();
+        }
+        java.util.LinkedHashSet<String> terms = new java.util.LinkedHashSet<>();
+        for (String raw : nfc(query).toLowerCase().split("[^\\p{L}\\p{N}]+")) {
+            String term = raw;
+            if (term.length() >= 3) {
+                term = PARTICLE.matcher(term).replaceFirst("");
+            }
+            if (term.length() >= 2 && !STOPWORDS.contains(term) && !STOPWORDS.contains(raw)) {
+                terms.add(term);
+            }
+            if (terms.size() == 8) {
+                break;
+            }
+        }
+        return List.copyOf(terms);
+    }
+
     private static String nfc(String s) {
         return Normalizer.normalize(s, Normalizer.Form.NFC);
     }

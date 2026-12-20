@@ -70,6 +70,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `controller/ChatLogController.java` | 질문 기록 조회 (`X-Admin-Token` 필요) |
 | `agent/AgentService.java` | 에이전트 반복 (모델 호출 → 도구 실행 → 결과 추가, 최대 `agent.max-steps`회) |
 | `agent/AgentTools.java` | 에이전트 도구: 문서 검색, 문서 목록, 현재 시각 |
+| `llm/OllamaHealth.java` | Colab Ollama 응답 확인 (`/api/tags`, 3초 제한, 20초 캐시) |
+| `llm/ClaudeFallback.java` | 예비 답변 모델 (Anthropic Java SDK, 스트리밍, 거절 시 서버 측 fallback, 일일 사용 한도) |
 
 ### API
 | 메서드 | 경로 | 요청 | 응답 |
@@ -102,6 +104,20 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 모델 자동 다운로드 | 안 함 (`pull-model-strategy=never`) | Colab에서 미리 받아 둠 |
 
 ---
+
+## 3-1. Colab 이 꺼졌을 때 (예비 경로)
+
+Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, 질문은 다음 경로로 처리합니다 (`RagService`).
+
+| 기능 | Colab 켜짐 | Colab 꺼짐 |
+|---|---|---|
+| 채팅 (`/api/chat`, `/api/chat/stream`) | bge-m3 벡터 검색 + qwen2.5:7b | **키워드 검색**(`DocumentQueryService.keywordSearch`) + **Claude** (`ANTHROPIC_API_KEY` 가 있을 때) |
+| 에이전트 (`/api/agent`) | qwen2.5:7b + 도구 | 503 |
+| 문서 등록 | bge-m3 임베딩 | 503 |
+
+- 키워드 검색: 질문에서 2글자 이상 낱말을 뽑고(조사·흔한 말 제거, 최대 8개) 많이 포함된 청크부터 `top-k` 개
+- 비용 보호: IP 당 하루 20회, 전체 하루 200회. 넘으면 SSE `error` 이벤트로 안내
+- 응답의 `meta.model` 과 `chat_log.model` 에 `claude-opus-5-5 (예비)` 처럼 표시
 
 ## 4. 데이터베이스
 
@@ -174,6 +190,9 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `VECTOR_TABLE` | 백엔드 | vector_store_bge_m3 |
 | `RAG_SIMILARITY_THRESHOLD` | 백엔드 | 0.4 |
 | `AGENT_MAX_STEPS` | 백엔드 | 4 (에이전트 도구 사용 반복 한도) |
+| `ANTHROPIC_API_KEY` | 백엔드 | (빈값 = 예비 모델 꺼짐). Colab 이 꺼져 있을 때만 Claude API 로 답함, 사용량만큼 과금 |
+| `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `ANTHROPIC_MAX_TOKENS` | 백엔드 | claude-opus-5-5, medium, 4096 |
+| `ANTHROPIC_DAILY_LIMIT_PER_IP`, `ANTHROPIC_DAILY_LIMIT_TOTAL` | 백엔드 | 20, 200 (한국 시간 하루 기준 예비 모델 사용 한도, 서버 재시작 시 초기화) |
 | `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:[\*], http://127.0.0.1:[\*] (포트 와일드카드) |
 | `ADMIN_TOKEN` | 백엔드 | (빈값 = 질문 기록 조회 API 꺼짐) |
 | `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |

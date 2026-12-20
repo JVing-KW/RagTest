@@ -30,6 +30,8 @@ dependencies {
     implementation 'org.springframework.ai:spring-ai-starter-model-ollama'
     implementation 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'
     implementation 'org.springframework.ai:spring-ai-vector-store-advisor'
+    // Colab(Ollama)이 꺼져 있을 때 쓰는 예비 답변 모델 (Claude API, 공식 Java SDK)
+    implementation 'com.anthropic:anthropic-java:3.16.0'
     runtimeOnly 'org.postgresql:postgresql'
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'

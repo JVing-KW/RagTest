@@ -41,3 +41,7 @@ out/
 
 ### Deploy ###
 deploy/deploy.env
+
+# 법제처 Open API 로 받은 법령 (scripts/fetch_law.py)
+/law/
+__pycache__/

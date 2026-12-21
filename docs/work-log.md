@@ -527,6 +527,17 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 - 확인: 형식이 같은 가상 법령, 실제 RDS 의 별도 테스트 테이블, Mac `bge-m3` 로 v1(배치) → v2(항 1개 수정: 같은 id 행의 임베딩만 바뀜) → v3(수정·신설·삭제, 배치) → 같은 내용 재업로드(`UNCHANGED`), 검색에서 해당 항이 1위. 끝난 뒤 테스트 데이터 삭제
 - 테스트: RagTest 37개, ragbatch 12개. 두 프로젝트가 같은 청크를 만드는지 지문(fingerprint) 값으로 비교
 - 실제 형법은 아직 넣지 않았다
+- 배포: RagTest `3a04268` EC2 배포(백업 `/opt/ragtest/app.jar.bak-20261221b`), ragbatch `f68020a` Mac 재설치
+  - 재설치 때 `launchctl bootout` 직후 `bootstrap` 하면 "5: Input/output error" 로 등록이 실패했다. 이전 서비스가 다 내려갈 때까지 기다리도록 설치 스크립트를 고쳤다(`16c3e37`)
+
+## 2026-12-21 ~ 22: 법제처 Open API 로 법령을 받아 오는 스크립트 (커밋 `03fea9a`)
+- `scripts/fetch_law.py`: 법령 이름으로 현행 법령 검색(`lawSearch.do`) → 본문 JSON(`lawService.do`) → law.go.kr 본문과 같은 모양의 텍스트(부칙 제외)로 `law/<법령명>.txt` 저장 → `--upload` 로 RagTest 에 `type=law` 등록
+  - JSON 을 바로 청크로 만들지 않고 텍스트로 바꾼 이유: 사람이 파일을 열어 확인할 수 있고, 이미 시험한 `LawChunker` 를 그대로 쓴다
+  - `--dump` 로 API 원본을 남기고 `--from-json` 으로 API 호출 없이 다시 변환
+- 가이드에는 응답 항목 이름만 있고 중첩 구조가 없다. 키 이름(조문단위, 조문내용, 항, 항내용, 호, 목, 기본정보 …)으로 찾고, 하나짜리는 객체·여러 개는 배열로 오는 경우를 모두 받게 했다
+- **API 는 미리 등록한 서버 IP·도메인에서만 불린다.** 가이드 예제의 `OC=test` 로도 "사용자 정보 검증에 실패하였습니다"로 거절돼 실제 응답은 아직 못 봤다
+- 확인: 가상 법령을 API 모양 응답으로 만들어 변환 → 기존 예제와 줄 단위로 같음(테스트 3개, `python3 scripts/test_fetch_law.py`). 한글 파일 이름 업로드는 별도 테스트 테이블에서 `CREATED` → 다시 올리면 `UNCHANGED`. 끝난 뒤 시험 데이터 삭제
+- 인증값은 `.env` 의 `LAW_OC` (저장소에 올리지 않음). 받은 파일(`law/`)은 git 에서 제외
 
 ---
 
@@ -546,4 +557,5 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 13. Colab이 켜졌을 때 실제 모델로 `/api/agent`와 문서 버전 업로드 확인
 14. ragbatch 저녁 9시 자동 실행 확인 (실제 큰 문서를 올린 뒤 다음 날 `~/Library/Logs/ragbatch.log` 확인)
 15. Colab이 꺼져도 질문 검색을 벡터로 하려면 질문 임베딩도 Colab 밖(임베딩 API 등)으로 옮기는 방안 검토
-16. 실제 형법 본문(law.go.kr)을 법령으로 올려 조문·항 수가 맞는지 확인. 필요하면 Open API 로 받아 오는 스크립트
+16. 법제처 Open API 신청(open.law.go.kr) → 실행할 컴퓨터 IP 등록(Mac 공인 IP 는 바뀔 수 있어 EC2 `52.62.163.34` 도) → `.env` 에 `LAW_OC`
+17. `python3 scripts/fetch_law.py 형법 --dump law/형법.json` 으로 실제 응답을 받아 변환 결과(조문·항 수)를 확인하고, 구조가 다르면 변환기 수정 → `--upload` 로 등록

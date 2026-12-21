@@ -126,19 +126,76 @@ public class DocumentQueryService {
 
     /**
      * 임베딩 없이 하는 키워드 검색 (Colab 이 꺼져 질문을 임베딩할 수 없을 때 쓴다).
-     * 질문에서 뽑은 낱말이 많이 들어 있는 청크부터 돌려준다. score 는 맞은 낱말 수 / 전체 낱말 수.
+     * 질문에서 뽑은 낱말이 많이 들어 있는 청크부터 돌려준다. 드문 낱말일수록, 조문 제목이나 문서 이름에 있을수록
+     * 점수가 높다. score 는 얻은 점수 / 얻을 수 있는 최대 점수.
      */
     public List<org.springframework.ai.document.Document> keywordSearch(String query, int topK) {
-        List<String> terms = keywords(query);
-        if (terms.isEmpty()) {
+        return keywordSearch(query, null, topK);
+    }
+
+    /**
+     * 이번 질문 + 직전 질문으로 키워드 검색 ("그 회사 대표는?" 같은 후속 질문용).
+     * <ul>
+     *   <li>이번 질문 낱말을 먼저 다 넣고, 직전 질문 낱말은 남은 자리(최대 8개까지)만 채운다</li>
+     *   <li>이번 질문 낱말은 2점, 직전 질문 낱말은 1점</li>
+     *   <li>이번 질문 낱말이 하나도 안 맞는 청크는 빼서, 앞 대화 주제의 문서가 끼어들지 않게 한다</li>
+     * </ul>
+     */
+    public List<org.springframework.ai.document.Document> keywordSearch(String query, String previousQuestion, int topK) {
+        List<String> primary = keywords(query);
+        List<String> secondary = new java.util.ArrayList<>();
+        for (String term : keywords(previousQuestion)) {
+            if (primary.size() + secondary.size() >= MAX_KEYWORDS) {
+                break;
+            }
+            if (!primary.contains(term)) {
+                secondary.add(term);
+            }
+        }
+        if (primary.isEmpty() && secondary.isEmpty()) {
             return List.of();
         }
-        StringBuilder hits = new StringBuilder();
-        List<Object> args = new java.util.ArrayList<>();
-        for (String term : terms) {
-            hits.append(hits.isEmpty() ? "" : " + ").append("(case when content ilike ? escape '\\' then 1 else 0 end)");
-            args.add("%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
+        // 낱말마다 들어 있는 청크 수를 세서, 드문 낱말일수록 높은 점수(IDF). 어디에도 없는 낱말은 뺀다
+        List<String> all = new java.util.ArrayList<>(primary);
+        all.addAll(secondary);
+        java.util.Map<String, Double> weight = idf(all);
+        primary = primary.stream().filter(weight::containsKey).toList();
+        secondary = secondary.stream().filter(weight::containsKey).toList();
+        if (primary.isEmpty() && secondary.isEmpty()) {
+            return List.of();
         }
+
+        // 점수 = Σ 낱말 가중치 × (본문 1 + 조문 제목 1 + 문서 이름 1) × (이번 질문 2, 직전 질문 1)
+        StringBuilder score = new StringBuilder("0");
+        StringBuilder primaryHits = new StringBuilder("0");
+        List<Object> args = new java.util.ArrayList<>();
+        double max = 0;
+        for (String term : primary) {
+            double w = weight.get(term) * 2;
+            score.append(String.format(java.util.Locale.ROOT, " + %.4f * ((case when content ilike ? escape '\\' then 1 else 0 end)", w))
+                    .append(" + (case when metadata->>'article_title' ilike ? escape '\\' then 1 else 0 end)")
+                    .append(" + (case when metadata->>'source' ilike ? escape '\\' then 1 else 0 end))");
+            primaryHits.append(" + (case when content ilike ? escape '\\' then 1 else 0 end)");
+            args.add(like(term));
+            args.add(like(term));
+            args.add(like(term));
+            max += w * 3;
+        }
+        for (String term : secondary) {
+            double w = weight.get(term);
+            score.append(String.format(java.util.Locale.ROOT, " + %.4f * ((case when content ilike ? escape '\\' then 1 else 0 end)", w))
+                    .append(" + (case when metadata->>'article_title' ilike ? escape '\\' then 1 else 0 end)")
+                    .append(" + (case when metadata->>'source' ilike ? escape '\\' then 1 else 0 end))");
+            args.add(like(term));
+            args.add(like(term));
+            args.add(like(term));
+            max += w * 3;
+        }
+        for (String term : primary) {
+            args.add(like(term));
+        }
+        // 이번 질문에서 낱말을 하나도 못 뽑았으면(예: "그건?") 직전 질문 낱말만으로 찾는다
+        String filter = primary.isEmpty() ? "score > 0" : "primary_hits > 0";
         args.add(topK);
         String sql = """
                 select * from (
@@ -146,14 +203,15 @@ public class DocumentQueryService {
                            metadata->>'source' as source,
                            metadata->>'parent_document_id' as parent_id,
                            metadata->>'chunk_index' as chunk_index,
-                           (%s) as hits
+                           (%s) as score,
+                           (%s) as primary_hits
                     from %s
                 ) t
-                where hits > 0
-                order by hits desc, length(content)
+                where %s
+                order by score desc, length(content)
                 limit ?
-                """.formatted(hits, table);
-        double total = terms.size();
+                """.formatted(score, primaryHits, table, filter);
+        double total = max;
         return jdbc.query(sql, (rs, i) -> {
             java.util.Map<String, Object> metadata = new java.util.HashMap<>();
             metadata.put("source", rs.getString("source") == null ? "unknown" : rs.getString("source"));
@@ -167,19 +225,50 @@ public class DocumentQueryService {
                     .id(rs.getString("id"))
                     .text(rs.getString("content"))
                     .metadata(metadata)
-                    .score(rs.getInt("hits") / total)
+                    .score(Math.min(1.0, rs.getDouble("score") / total))
                     .build();
         }, args.toArray());
+    }
+
+    /** 낱말 → log(전체 청크 수 / 그 낱말이 든 청크 수) + 1. 어떤 청크에도 없는 낱말은 넣지 않는다 */
+    private java.util.Map<String, Double> idf(List<String> terms) {
+        StringBuilder cols = new StringBuilder("count(*) as n");
+        for (int i = 0; i < terms.size(); i++) {
+            cols.append(", count(*) filter (where content ilike ? escape '\\') as d").append(i);
+        }
+        Object[] args = terms.stream().map(DocumentQueryService::like).toArray();
+        return jdbc.queryForObject("select %s from %s".formatted(cols, table), (rs, row) -> {
+            java.util.Map<String, Double> w = new java.util.HashMap<>();
+            long n = rs.getLong("n");
+            for (int i = 0; i < terms.size(); i++) {
+                long d = rs.getLong("d" + i);
+                if (d > 0) {
+                    w.put(terms.get(i), Math.log((double) n / d) + 1);
+                }
+            }
+            return w;
+        }, args);
+    }
+
+    private static final int MAX_KEYWORDS = 8;
+
+    private static String like(String term) {
+        return "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
     }
 
     private static final java.util.Set<String> STOPWORDS = java.util.Set.of(
             "알려줘", "알려주세요", "알려", "뭐야", "뭐지", "무엇", "무엇인가요", "어떤", "어떻게", "대해", "대해서",
             "해줘", "해주세요", "있어", "있나요", "있는", "누구", "언제", "어디", "무슨", "그리고", "그럼", "정리",
-            "설명", "요약", "the", "and", "what", "how");
+            "설명", "요약", "받아", "받나요", "받는", "되나요", "돼요", "하나요", "the", "and", "what", "how");
     private static final java.util.regex.Pattern PARTICLE = java.util.regex.Pattern.compile(
             "(에서|으로|에게|한테|이랑|까지|부터|처럼|보다|의|은|는|이|가|을|를|에|와|과|도|로|랑|만)$");
+    /** 처벌돼 → 처벌, 가능한가요 → 가능 */
+    private static final java.util.regex.Pattern ENDING = java.util.regex.Pattern.compile(
+            "(되나요|하나요|인가요|한가요|돼요|해요|되나|되니|돼)$");
+    /** 사기죄 → 사기, 예비범 → 예비 (조문에는 "제347조(사기)", "예비 또는 음모" 처럼 적혀 있다) */
+    private static final java.util.regex.Pattern CRIME = java.util.regex.Pattern.compile("(죄|범)$");
 
-    /** 질문에서 검색에 쓸 낱말을 뽑는다: 2글자 이상, 조사 떼기, 흔한 말 빼기, 최대 8개 */
+    /** 질문에서 검색에 쓸 낱말을 뽑는다: 2글자 이상, 조사·어미·"죄/범" 떼기, 흔한 말 빼기, 최대 8개 */
     static List<String> keywords(String query) {
         if (query == null) {
             return List.of();
@@ -190,10 +279,16 @@ public class DocumentQueryService {
             if (term.length() >= 3) {
                 term = PARTICLE.matcher(term).replaceFirst("");
             }
+            if (term.length() >= 3) {
+                term = ENDING.matcher(term).replaceFirst("");
+            }
+            if (term.length() >= 3) {
+                term = CRIME.matcher(term).replaceFirst("");
+            }
             if (term.length() >= 2 && !STOPWORDS.contains(term) && !STOPWORDS.contains(raw)) {
                 terms.add(term);
             }
-            if (terms.size() == 8) {
+            if (terms.size() == MAX_KEYWORDS) {
                 break;
             }
         }

@@ -231,10 +231,13 @@ public class RagService {
         return claude.model() + " (예비)";
     }
 
-    /** 이번 질문 + 직전 질문으로 키워드 검색 */
+    /**
+     * 키워드 검색. 직전 질문은 "(직전 질문: …)" 글자째 붙이지 않고 따로 넘겨서, 이번 질문 낱말을 밀어내지 않고
+     * 낮은 점수로만 보탠다 (DocumentQueryService.keywordSearch 참고)
+     */
     private List<Document> fallbackDocuments(ChatCommand cmd) {
         try {
-            return documentQueryService.keywordSearch(withPreviousQuestion(cmd), ragProperties.topK());
+            return documentQueryService.keywordSearch(cmd.question(), previousQuestion(cmd), ragProperties.topK());
         } catch (RuntimeException e) {
             log.warn("키워드 검색 실패: {}", e.getMessage());
             return List.of();
@@ -271,18 +274,21 @@ public class RagService {
      * "그 회사 대표는?"처럼 앞 질문을 가리키는 후속 질문도 맞는 문서를 찾도록 직전 질문을 함께 붙인다.
      */
     private static String withPreviousQuestion(ChatCommand cmd) {
+        String previous = previousQuestion(cmd);
+        return previous == null ? cmd.question() : cmd.question() + "\n\n(직전 질문: " + previous + ")";
+    }
+
+    /** 대화에서 가장 최근 사용자 질문 (앞 300자), 없으면 null */
+    static String previousQuestion(ChatCommand cmd) {
         List<ChatCommand.Turn> history = cmd.history();
         for (int i = history.size() - 1; i >= 0; i--) {
             ChatCommand.Turn turn = history.get(i);
             if (turn != null && "user".equals(turn.role()) && turn.content() != null && !turn.content().isBlank()) {
                 String previous = turn.content().strip();
-                if (previous.length() > 300) {
-                    previous = previous.substring(0, 300);
-                }
-                return cmd.question() + "\n\n(직전 질문: " + previous + ")";
+                return previous.length() > 300 ? previous.substring(0, 300) : previous;
             }
         }
-        return cmd.question();
+        return null;
     }
 
     private String resolveModel(String requested) {

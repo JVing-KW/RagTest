@@ -95,16 +95,18 @@ export function getDocument(id) {
   return request(`/api/documents/${encodeURIComponent(id)}`)
 }
 
-/** 텍스트 문서 등록 → { source, version, chunks, replacedChunks, status } (같은 이름은 바뀐 경우에만 새 버전) */
-export function addDocument(source, content) {
-  return request('/api/documents', json({ source, content }))
+/** 텍스트 문서 등록 → { source, version, chunks, replacedChunks, status, law } (같은 이름은 바뀐 경우에만 새 버전)
+ *  type='law' 면 법령: 조문·항 단위로 자르고 개정본은 바뀐 조·항만 고친다 → law: { added, updated, unchanged, removed } */
+export function addDocument(source, content, type) {
+  return request('/api/documents', json({ source, content, type }))
 }
 
 /** .txt / .md 파일 업로드 → { source, version, chunks, replacedChunks, status, jobId }
  *  status=QUEUED 면 청크가 많아 배치 대기열(jobId)에 들어감 */
-export function uploadDocument(file) {
+export function uploadDocument(file, type) {
   const form = new FormData()
   form.append('file', file)
+  if (type) form.append('type', type)
   return request('/api/documents/upload', { method: 'POST', body: form })
 }
 

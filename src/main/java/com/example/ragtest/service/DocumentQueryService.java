@@ -87,6 +87,43 @@ public class DocumentQueryService {
         return jdbc.update("delete from %s where metadata->>'source' in (?, ?)".formatted(table), nfc(source), nfd(source));
     }
 
+    // ---------------------------------------------------------------- 법령 (조문·항 단위로 고치기)
+
+    /** 이 문서의 청크 id → chunk_hash (조문·항 단위 청크가 아니면 hash 는 null) */
+    public java.util.Map<String, String> chunkHashes(String source) {
+        java.util.Map<String, String> hashes = new java.util.HashMap<>();
+        jdbc.query("select id::text as id, metadata->>'chunk_hash' as hash from %s where metadata->>'source' in (?, ?)"
+                        .formatted(table),
+                rs -> {
+                    hashes.put(rs.getString("id"), rs.getString("hash"));
+                }, nfc(source), nfd(source));
+        return hashes;
+    }
+
+    /** 내용(임베딩)은 그대로 두고 메타데이터만 바꾼다. 이미 같으면 건드리지 않는다. @return 바꾼 행 수 */
+    public int updateMetadata(List<org.springframework.ai.document.Document> chunks) {
+        if (chunks.isEmpty()) {
+            return 0;
+        }
+        int[] counts = jdbc.batchUpdate(
+                "update %s set metadata = ?::json where id = ?::uuid and metadata::jsonb is distinct from ?::jsonb"
+                        .formatted(table),
+                chunks.stream().map(d -> {
+                    String json = com.example.ragtest.law.LawChunker.metadataJson(d.getMetadata());
+                    return new Object[]{json, d.getId(), json};
+                }).toList());
+        return java.util.Arrays.stream(counts).map(c -> Math.max(c, 0)).sum();
+    }
+
+    public int deleteByIds(java.util.Collection<String> ids) {
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        int[] counts = jdbc.batchUpdate("delete from %s where id = ?::uuid".formatted(table),
+                ids.stream().map(id -> new Object[]{id}).toList());
+        return java.util.Arrays.stream(counts).map(c -> Math.max(c, 0)).sum();
+    }
+
     /**
      * 임베딩 없이 하는 키워드 검색 (Colab 이 꺼져 질문을 임베딩할 수 없을 때 쓴다).
      * 질문에서 뽑은 낱말이 많이 들어 있는 청크부터 돌려준다. score 는 맞은 낱말 수 / 전체 낱말 수.

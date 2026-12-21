@@ -20,6 +20,9 @@ const query = ref('')
 const dragging = ref(false)
 const uploading = ref(false)
 const fileInput = ref(null)
+// 법령: 조문·항 단위로 자르고, 같은 이름의 개정본은 바뀐 조·항만 고친다
+const asLaw = ref(false)
+const docType = () => (asLaw.value ? 'law' : undefined)
 
 const textOpen = ref(false)
 const textName = ref('')
@@ -93,7 +96,7 @@ async function uploadFiles(files) {
   uploading.value = true
   try {
     for (const f of list) {
-      const res = await uploadDocument(f)
+      const res = await uploadDocument(f, docType())
       toast(ingestMessage(res))
     }
     await load()
@@ -118,7 +121,7 @@ async function addText() {
   if (!textBody.value.trim()) return
   uploading.value = true
   try {
-    const res = await addDocument(textName.value.trim() || '메모', textBody.value)
+    const res = await addDocument(textName.value.trim() || '메모', textBody.value, docType())
     toast(ingestMessage(res))
     textOpen.value = false
     textName.value = ''
@@ -191,6 +194,11 @@ onMounted(async () => {
         여기에 등록한 문서는 모든 대화에서 검색되어 답변의 근거로 쓰입니다.
         문서는 약 500토큰 단위의 청크로 나뉘어 저장됩니다. 지금 {{ docs.length }}개 문서, {{ totalChunks }}개 청크가 있습니다.
       </p>
+
+      <label class="law-toggle">
+        <input v-model="asLaw" type="checkbox" />
+        <span><b>법령으로 등록</b> — 조문·항 단위로 자릅니다. 같은 이름으로 개정본을 올리면 바뀐 조·항만 다시 임베딩합니다.</span>
+      </label>
 
       <div v-if="textOpen" class="card text-form">
         <input v-model="textName" placeholder="문서 이름 (예: 회사 규정)" />

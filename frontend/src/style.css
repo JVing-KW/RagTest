@@ -462,3 +462,15 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inh
   .settings-tabs { width: auto; flex-direction: row; }
   .user-bubble, .edit-box { max-width: 92%; }
 }
+
+/* 지식: 법령으로 등록 */
+.law-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.law-toggle input { margin-top: 2px; }

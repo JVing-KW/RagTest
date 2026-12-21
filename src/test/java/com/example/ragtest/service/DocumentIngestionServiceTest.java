@@ -242,4 +242,101 @@ class DocumentIngestionServiceTest {
 
         verify(queue).cancelOpen("긴문서.txt");
     }
+
+    // ---------------------------------------------------------------- 법령 (조문·항 단위)
+
+    /** 법령 테스트는 바뀐 조·항이 20개 이상일 때만 배치로 보내는 서비스로 (예제는 9개) */
+    private final DocumentIngestionService lawService =
+            new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 20);
+
+    private static String law() throws java.io.IOException {
+        return com.example.ragtest.law.LawChunkerTest.sample();
+    }
+
+    /** v1 이 이미 조문·항 단위로 들어가 있는 상태 */
+    private String lawV1Stored() throws java.io.IOException {
+        String text = law();
+        latestIs(DocumentRaw.of("은하수.txt", 1, text, DocumentIngestionService.sha256(text), "law"));
+        List<Document> v1 = com.example.ragtest.law.LawChunker.chunksOf("은하수.txt", 1, text, "x", java.time.Instant.now());
+        when(queryService.chunkHashes("은하수.txt")).thenReturn(com.example.ragtest.law.LawChunkerTest.hashes(v1));
+        return text;
+    }
+
+    @Test
+    void 법령을_처음_올리면_조문_항마다_청크를_넣고_원본에_법령으로_표시한다() throws Exception {
+        IngestResult result = lawService.ingest(law(), "은하수.txt", "law");
+
+        assertThat(result.status()).isEqualTo(Status.CREATED);
+        assertThat(result.chunks()).isEqualTo(9);
+        assertThat(result.law()).isEqualTo(new DocumentIngestionService.LawChanges(9, 0, 0, 0));
+        assertThat(addedChunks()).hasSize(9);
+        ArgumentCaptor<DocumentRaw> raw = ArgumentCaptor.forClass(DocumentRaw.class);
+        verify(rawRepository).save(raw.capture());
+        assertThat(raw.getValue().getDocType()).isEqualTo("law");
+        verify(queryService, never()).deleteBySource(anyString());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void 개정본은_바뀐_조항만_임베딩해_같은_행을_고치고_없어진_조문은_지운다() throws Exception {
+        String amended = lawV1Stored().replace("3년간", "5년간")
+                .replace("제5조(벌칙) 제4조제2항을 위반한 자는 100만원 이하의 과태료에 처한다.\n", "");
+
+        IngestResult result = lawService.ingest(amended, "은하수.txt", "law");
+
+        assertThat(result.status()).isEqualTo(Status.UPDATED);
+        assertThat(result.version()).isEqualTo(2);
+        assertThat(result.law()).isEqualTo(new DocumentIngestionService.LawChanges(0, 1, 7, 1));
+        List<Document> embedded = addedChunks();
+        assertThat(embedded).singleElement().satisfies(d -> {
+            assertThat(d.getId()).isEqualTo(com.example.ragtest.law.LawChunker.chunkId("은하수.txt", "제4조 제3항"));
+            assertThat(d.getText()).contains("5년간");
+            assertThat(d.getMetadata()).containsEntry("version", 2);
+        });
+        ArgumentCaptor<List<Document>> touched = ArgumentCaptor.forClass(List.class);
+        verify(queryService).updateMetadata(touched.capture());
+        assertThat(touched.getValue()).hasSize(7);
+        verify(queryService).deleteByIds(List.of(com.example.ragtest.law.LawChunker.chunkId("은하수.txt", "제5조")));
+        verify(queryService, never()).deleteBySource(anyString());
+    }
+
+    @Test
+    void 같은_법령을_다시_올리면_아무것도_바꾸지_않는다() throws Exception {
+        IngestResult result = lawService.ingest(lawV1Stored(), "은하수.txt", "law");
+
+        assertThat(result.status()).isEqualTo(Status.UNCHANGED);
+        verify(rawRepository, never()).save(any());
+        verify(vectorStore, never()).add(anyList());
+    }
+
+    @Test
+    void 바뀐_조항이_많으면_대기열에_넣고_벡터DB는_그대로_둔다() throws Exception {
+        DocumentIngestionService small = new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 2);
+        String amended = lawV1Stored().replace("3년간", "5년간").replace("매일 한 번", "매일 두 번");
+
+        IngestResult result = small.ingest(amended, "은하수.txt", "law");
+
+        assertThat(result.status()).isEqualTo(Status.QUEUED);
+        verify(queue).enqueue("은하수.txt", 2, 2);
+        verify(vectorStore, never()).add(anyList());
+        verify(queryService, never()).deleteByIds(any());
+    }
+
+    @Test
+    void Colab이_꺼져_있으면_바뀐_조항이_적은_개정은_저장하기_전에_거절한다() throws Exception {
+        String amended = lawV1Stored().replace("3년간", "5년간");
+        when(ollamaHealth.isUp()).thenReturn(false);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> lawService.ingest(amended, "은하수.txt", "law"))
+                .hasMessageContaining("503");
+        verify(rawRepository, never()).save(any());
+    }
+
+    @Test
+    void 조문이_없는_글을_법령으로_올리거나_모르는_type이면_400() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> lawService.ingest("그냥 메모입니다.", "메모.txt", "law"))
+                .hasMessageContaining("400");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> lawService.ingest("내용", "메모.txt", "pdf"))
+                .hasMessageContaining("400");
+    }
 }

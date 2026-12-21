@@ -45,6 +45,18 @@ export function toast(message, type = 'info') {
 /** 문서 등록 결과 안내 문구 ({ source, version, chunks, replacedChunks, status }) */
 export function ingestMessage(res) {
   const name = `"${res.source}"`
+  if (res.law) {
+    const { added, updated, unchanged, removed } = res.law
+    const changes = `조문·항 ${res.chunks}개 (추가 ${added} · 수정 ${updated} · 삭제 ${removed} · 그대로 ${unchanged})`
+    switch (res.status) {
+      case 'UNCHANGED':
+        return `${name} 법령 내용이 같아 그대로 둡니다 (v${res.version}, 조문·항 ${res.chunks}개)`
+      case 'QUEUED':
+        return `${name} 법령 v${res.version}: 바뀐 조·항이 많아 배치 대기열 #${res.jobId}에 넣었습니다. ${changes}`
+      default:
+        return `${name} 법령 v${res.version} 반영: ${changes}`
+    }
+  }
   switch (res.status) {
     case 'UNCHANGED':
       return `${name} 내용이 같아 그대로 둡니다 (v${res.version}, ${res.chunks}개 청크)`

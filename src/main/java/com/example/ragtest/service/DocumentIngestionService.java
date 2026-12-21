@@ -22,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.example.ragtest.document.DocumentRaw;
 import com.example.ragtest.document.DocumentRawRepository;
+import com.example.ragtest.law.LawChunker;
 import com.example.ragtest.llm.OllamaHealth;
 
 /**
@@ -46,6 +47,10 @@ import com.example.ragtest.llm.OllamaHealth;
  * <p>
  * 청크 id 는 (문서 이름, 버전, 순번)으로 정해진다. 같은 청크를 다시 넣으면 PgVectorStore 가 덮어쓰므로(upsert)
  * 배치를 재시작하거나 다시 올려도 중복되지 않는다.
+ * <p>
+ * <b>법령(type=law)</b>은 조문·항 단위로 자른다({@link LawChunker}). 청크 id 에 버전이 없어서 개정돼도
+ * 같은 조·항은 같은 행이 수정된다. 청크 텍스트 해시를 비교해 바뀐 조·항만 임베딩하고, 그대로인 조·항은
+ * 메타데이터(버전)만 고치고, 새 원본에 없는 조문은 지운다. 바뀐 조·항이 많으면 같은 기준으로 배치 대기열에 넣는다.
  */
 @Service
 public class DocumentIngestionService {
@@ -75,6 +80,13 @@ public class DocumentIngestionService {
 
     @Transactional
     public IngestResult ingest(String content, String source) {
+        return ingest(content, source, null);
+    }
+
+    /** @param type null 또는 "text" = 일반 문서, "law" = 법령(조문·항 단위) */
+    @Transactional
+    public IngestResult ingest(String content, String source, String type) {
+        String docType = docType(type);
         String name = normalizeName(source);
         String text = normalizeContent(content);
         if (text.isEmpty()) {
@@ -83,10 +95,15 @@ public class DocumentIngestionService {
         String hash = sha256(text);
 
         Optional<DocumentRaw> latest = rawRepository.findFirstByDocKeyOrderByVersionDesc(name);
-        boolean sameContent = latest.isPresent() && latest.get().getContentHash().equals(hash);
+        // 같은 내용이라도 자르는 방식이 바뀌면 새 버전으로 본다
+        boolean sameContent = latest.isPresent() && latest.get().getContentHash().equals(hash)
+                && java.util.Objects.equals(latest.get().getDocType(), docType);
 
         // 원본은 그대로인데 청크만 지워진 경우(관리 화면에서 삭제 등)는 버전을 그대로 두고 청크만 다시 만든다
         int version = sameContent ? latest.get().getVersion() : latest.map(r -> r.getVersion() + 1).orElse(1);
+        if (docType != null) {
+            return ingestLaw(name, text, hash, version, sameContent, latest);
+        }
 
         // DB 를 바꾸기 전에 청크부터 만든다. 너무 짧아 청크가 하나도 안 나오면 조용히 넘어가지 말고 거절한다
         List<Document> chunks = chunksOf(name, version, text, hash, Instant.now());
@@ -99,7 +116,7 @@ public class DocumentIngestionService {
             // (배치가 중간에 실패해 일부만 들어간 경우는 다시 만든다)
             int existing = queryService.countBySource(name);
             if (existing == chunks.size() && queryService.countBySourceAndVersion(name, version) == existing) {
-                return new IngestResult(name, version, existing, 0, Status.UNCHANGED, null);
+                return new IngestResult(name, version, existing, 0, Status.UNCHANGED, null, null);
             }
         }
 
@@ -124,7 +141,7 @@ public class DocumentIngestionService {
         // 큰 문서: 원본과 함께 대기열에 넣고 끝낸다. 배치 서버가 처리하기 전까지 이전 청크는 그대로 검색된다
         if (batch) {
             long jobId = queue.enqueue(name, version, chunks.size());
-            return new IngestResult(name, version, chunks.size(), queryService.countBySource(name), Status.QUEUED, jobId);
+            return new IngestResult(name, version, chunks.size(), queryService.countBySource(name), Status.QUEUED, jobId, null);
         }
 
         // 대기 중인 큰 이전 버전이 나중에 처리되며 이 버전을 지우지 않도록 취소한다
@@ -135,7 +152,65 @@ public class DocumentIngestionService {
             status = Status.UPDATED;
         }
         vectorStore.add(chunks);
-        return new IngestResult(name, version, chunks.size(), replaced, status, null);
+        return new IngestResult(name, version, chunks.size(), replaced, status, null, null);
+    }
+
+    /** 법령: 조문·항 단위로 바뀐 것만 고친다 (위 일반 문서 흐름과 순서는 같다) */
+    private IngestResult ingestLaw(String name, String text, String hash, int version, boolean sameContent,
+                                   Optional<DocumentRaw> latest) {
+        List<Document> chunks;
+        try {
+            chunks = LawChunker.chunksOf(name, version, text, hash, Instant.now());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "법령으로 자를 수 없습니다: " + e.getMessage());
+        }
+        Map<String, String> existing = queryService.chunkHashes(name);
+        LawChunker.Diff diff = LawChunker.diff(chunks, existing);
+        LawChanges changes = new LawChanges(diff.added(), diff.updated(), diff.unchanged().size(), diff.removed().size());
+
+        if (sameContent && diff.isEmpty()) {
+            return new IngestResult(name, version, chunks.size(), 0, Status.UNCHANGED, null, changes);
+        }
+        boolean batch = diff.toEmbed().size() >= batchMinChunks;
+        if (!batch && !diff.toEmbed().isEmpty() && !ollamaHealth.isUp()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "임베딩 서버(Colab)가 꺼져 있어 지금은 바뀐 조문 " + diff.toEmbed().size() + "개를 임베딩할 수 없습니다 (바뀐 조문·항이 "
+                            + batchMinChunks + "개 이상이면 배치 대기열에 넣을 수 있습니다)");
+        }
+        queue.ensureNotRunning(name);
+
+        Status status;
+        if (sameContent) {
+            status = Status.RESTORED;
+        } else {
+            latest.ifPresent(DocumentRaw::markOutdated);
+            rawRepository.save(DocumentRaw.of(name, version, text, hash, LawChunker.DOC_TYPE));
+            status = latest.isPresent() || !existing.isEmpty() ? Status.UPDATED : Status.CREATED;
+        }
+        int replaced = diff.updated() + diff.removed().size();
+
+        // 바뀐 조·항이 많으면 배치 서버가 같은 비교를 다시 해서 처리한다. 그 전까지 예전 조문이 검색된다
+        if (batch) {
+            long jobId = queue.enqueue(name, version, diff.toEmbed().size());
+            return new IngestResult(name, version, chunks.size(), replaced, Status.QUEUED, jobId, changes);
+        }
+        queue.cancelOpen(name);
+        if (!diff.toEmbed().isEmpty()) {
+            vectorStore.add(diff.toEmbed());   // 같은 id 는 upsert 로 그 행이 수정된다
+        }
+        queryService.updateMetadata(diff.unchanged());
+        queryService.deleteByIds(diff.removed());
+        return new IngestResult(name, version, chunks.size(), replaced, status, null, changes);
+    }
+
+    private static String docType(String type) {
+        if (type == null || type.isBlank() || type.equalsIgnoreCase("text")) {
+            return null;
+        }
+        if (type.equalsIgnoreCase(LawChunker.DOC_TYPE)) {
+            return LawChunker.DOC_TYPE;
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "type 은 text 또는 law 입니다: " + type);
     }
 
     /**
@@ -208,7 +283,20 @@ public class DocumentIngestionService {
      * @param chunks         지금 벡터 테이블에 있는 이 문서의 청크 수
      * @param replacedChunks 이번에 지우고 교체한 이전 청크 수 (QUEUED 면 배치가 끝난 뒤 교체될 청크 수)
      * @param jobId          QUEUED 일 때 대기열(ingest_request) id
+     * @param law            법령일 때 조문·항 변경 내역 (일반 문서는 null)
      */
-    public record IngestResult(String source, int version, int chunks, int replacedChunks, Status status, Long jobId) {
+    public record IngestResult(String source, int version, int chunks, int replacedChunks, Status status, Long jobId,
+                               LawChanges law) {
+    }
+
+    /**
+     * 법령 등록 때 조문·항 단위 변경 내역.
+     *
+     * @param added     새로 생긴 조·항 (insert)
+     * @param updated   내용이 바뀐 조·항 (같은 행을 update, 다시 임베딩)
+     * @param unchanged 그대로인 조·항 (임베딩 없이 메타데이터만)
+     * @param removed   없어진 조·항 (delete)
+     */
+    public record LawChanges(int added, int updated, int unchanged, int removed) {
     }
 }

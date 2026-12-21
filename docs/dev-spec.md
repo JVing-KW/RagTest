@@ -61,6 +61,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `config/CorsConfig.java` | `/api/**` CORS 허용 (GET, POST, DELETE) |
 | `config/AdminAuth.java` | 관리자 토큰 확인 |
 | `service/DocumentIngestionService.java` | 원본 저장(버전·해시) → 같은 이름의 이전 청크 교체 → 청크 분할 → 임베딩 → 저장 (한 트랜잭션) |
+| `law/LawChunker.java` | 법령을 조문·항 단위로 자르기, 기존 청크와 비교(추가·수정·그대로·삭제). ragbatch 에 같은 코드 |
 | `document/DocumentRaw.java`, `document/DocumentRawRepository.java` | 문서 원본 엔티티와 저장소 |
 | `document/IngestRequest.java`, `document/IngestRequestRepository.java` | 큰 문서 배치 대기열(`ingest_request`) 엔티티와 저장소 |
 | `service/IngestQueueService.java` | 대기열 넣기·조회·다시 넣기, 같은 문서의 이전 대기 요청 취소 |
@@ -79,8 +80,8 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 ### API
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
-| POST | `/api/documents` | `{"source", "content"}` (JSON) | `{"source", "version", "chunks", "replacedChunks", "status"}` |
-| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8) | 위와 같음 + `jobId`. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦), `QUEUED`(청크가 많아 배치 대기열 `jobId` 에 넣음). 같은 문서를 배치 서버가 처리 중이면 409. 작은 문서는 Colab 이 꺼져 있으면 503 |
+| POST | `/api/documents` | `{"source", "content", "type"}` (JSON, `type` 선택: `law`) | `{"source", "version", "chunks", "replacedChunks", "status", "law"}`. `law` = 법령일 때 `{added, updated, unchanged, removed}` |
+| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8), `type`(선택: `law`) | 위와 같음 + `jobId`. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦), `QUEUED`(청크가 많아 배치 대기열 `jobId` 에 넣음). 같은 문서를 배치 서버가 처리 중이면 409. 작은 문서는 Colab 이 꺼져 있으면 503 |
 | GET | `/api/documents/jobs?limit`, `/api/documents/jobs/{id}` | - | 배치 대기열 `{id, source, version, status, written, total, attempts, createdAt, startedAt, endedAt, error}`. `status`: `PENDING` `RUNNING` `COMPLETED` `FAILED` `CANCELED` |
 | POST | `/api/documents/jobs/{id}/restart` | - | 실패한 요청을 다시 `PENDING` 으로. 다음 배치 때 커밋한 청크 다음부터 이어서 처리. 같은 문서의 가장 최근 요청만 가능, 아니면 409 |
 | POST | `/api/chat` | `{"question", "model"?, "messages"?}` | `{"answer", "sources"}` (`chat_log`에 저장) |
@@ -138,6 +139,27 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 관리 화면에서 문서를 지워도 원본은 남고, 같은 내용을 다시 올리면 버전을 그대로 두고 청크만 다시 만듭니다 (`RESTORED`).
 청크 id 는 (문서 이름, 버전, 순번)의 UUID 라서 같은 청크를 다시 넣으면 덮어씁니다(upsert). 재시작·재업로드해도 중복되지 않습니다.
 
+### 법령은 조문·항 단위로 (`type=law`, `LawChunker`)
+국가법령정보센터(law.go.kr)에서 받은 법령 본문을 조문·항 단위로 자르고, 개정본은 **바뀐 조·항만** 고칩니다.
+
+- 청크 하나 = 항 하나(①, ② …). 항이 없는 조문은 조문 전체. 호(1. 2. …)는 항에 포함
+- 청크 첫 줄에 법령 이름과 편·장·절 (예: `형법 제2편 각칙 > 제24장 살인의 죄`), 둘째 줄부터 `제250조(제목) ① …`
+- "제5조 삭제" 처럼 삭제된 조문과 부칙은 청크를 만들지 않음 (부칙마다 제1조가 다시 나와 키가 겹침)
+- 청크 id = (문서 이름, `law`, `제4조의2 제1항`)의 UUID. **버전이 들어가지 않아서** 개정돼도 같은 조·항은 같은 행이 수정(upsert)됨
+- 메타데이터: `doc_type=law`, `chunk_key`, `article`, `article_title`, `paragraph`, `heading`, `law_title`, `effective_date`(`[시행 …]`), `chunk_hash`(청크 텍스트 SHA-256), `version`, `chunk_index`, `parent_document_id`(문서 하나로 묶기)
+- 개정본을 같은 이름으로 올리면 원본은 새 버전으로 저장하고(`document_raw.doc_type=law`), 벡터 DB 의 `chunk_hash` 와 비교:
+
+| 조·항 | 처리 |
+|---|---|
+| 새로 생김 | 임베딩 → insert |
+| 내용이 바뀜 | 다시 임베딩 → 같은 행 update |
+| 그대로 | 임베딩 없이 메타데이터(버전 등)만 update |
+| 없어짐 (삭제된 조문, 예전 방식 청크) | delete |
+
+- 바뀐(새로 생김 + 바뀜) 조·항이 `INGEST_BATCH_MIN_CHUNKS` 이상이면 아래 배치로. ragbatch 도 같은 비교를 해서 바뀐 조·항만 임베딩하고, 정리 단계에서 메타데이터 수정·삭제를 함. 재시작하면 다시 비교하므로 이미 고친 조·항은 건너뜀
+- 같은 내용이라도 자르는 방식(일반 ↔ 법령)이 바뀌면 새 버전
+- 확인 (2026-12-21, 실제 RDS 의 별도 테스트 테이블 + Mac `bge-m3`, 가상 법령): v1 배치 등록 9개 → v2 항 1개 수정은 같은 id 행의 임베딩만 바뀜(나머지 8개는 버전만) → v3 수정 1·신설 1·삭제 1 은 배치로 2개만 임베딩 → 같은 내용 재업로드 `UNCHANGED`
+
 ### 큰 문서는 배치 서버로 ([ragbatch](https://github.com/JVing-KW/ragbatch))
 청크가 `INGEST_BATCH_MIN_CHUNKS`(기본 9개 ≈ 한글 A4 3장, 청크 1개 ≈ 600자) 이상이면 위 5번을 바로 하지 않습니다.
 
@@ -152,7 +174,7 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 - "다시 대기열에"(`POST /api/documents/jobs/{id}/restart`)를 누르면 다음 실행 때 마지막으로 커밋한 묶음 다음부터 이어 갑니다
 - 같은 문서의 새 버전이 들어오면 아직 처리하지 않은 이전 요청은 `CANCELED`. 작은 새 버전을 바로 저장할 때도 마찬가지
 - 같은 내용을 다시 올렸는데 청크가 모자라면(실패한 배치) `UNCHANGED` 가 아니라 다시 대기열에 넣습니다
-- 청크 규칙(`chunksOf`)을 바꾸면 ragbatch 의 `ChunkSplitter` 도 같이 바꿔야 합니다 (ragbatch 테스트가 기대값으로 비교)
+- 청크 규칙(`chunksOf`, `LawChunker`)을 바꾸면 ragbatch 의 `ChunkSplitter`, `LawChunker` 도 같이 바꿔야 합니다 (양쪽 테스트가 같은 기대값으로 비교)
 - 확인 (2026-12-21, 두 서버 + 가짜 임베딩 서버 + 별도 테스트 테이블): Colab 꺼짐에도 대기열 등록, 30청크 저장 후 실패 → 다시 넣기 → Ollama 꺼진 실행은 미룸 → 켜진 실행에서 나머지 33개만 처리
 
 | 항목 | 값 |
@@ -162,7 +184,7 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 | 테이블 | `vector_store_bge_m3`: 문서 청크 (`id` uuid, `content` text, `metadata` json, `embedding` vector(1024), HNSW 인덱스). Spring AI가 자동 생성. 이름은 `VECTOR_TABLE` |
 | | `vector_store`: 예전 `nomic-embed-text`(768차원) 데이터. 앱은 쓰지 않고 되돌릴 때를 위해 남겨 둠 |
 | | `chat_log`: 질문 기록 (`question`, `answer`, `sources` text[], `elapsed_ms`, `client_ip`, `error`, `created_at`). JPA `ddl-auto=update`로 자동 생성 |
-| | `document_raw`: 업로드한 문서 원본, 버전마다 한 행 (`doc_key`, `version`, `content`, `content_hash` SHA-256, `is_latest`, `loaded_at`). JPA로 자동 생성 |
+| | `document_raw`: 업로드한 문서 원본, 버전마다 한 행 (`doc_key`, `version`, `content`, `content_hash` SHA-256, `doc_type`(null = 일반, `law` = 법령), `is_latest`, `loaded_at`). JPA로 자동 생성 |
 | | `ingest_request`: 큰 문서 배치 대기열 (`doc_key`, `version`, `total_chunks`, `status`, `attempts`, `error`, `requested_at`, `started_at`, `finished_at`). JPA로 자동 생성 |
 | | `batch_job_instance`, `batch_job_execution`(+`_params`, `_context`), `batch_step_execution`(+`_context`): ragbatch 의 Spring Batch 실행 이력. ragbatch 가 자동 생성 |
 | 접속 | SSL 필수 (`sslmode=require`), 접속 정보는 `.env` |

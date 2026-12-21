@@ -51,6 +51,10 @@ public class DocumentRaw {
     @Column(name = "content_hash", nullable = false, length = 64)
     private String contentHash;
 
+    /** 자르는 방식. null = 일반 문서(500토큰 단위), "law" = 법령(조문·항 단위, LawChunker) */
+    @Column(name = "doc_type", length = 20)
+    private String docType;
+
     @Column(name = "is_latest", nullable = false)
     private boolean latest;
 
@@ -59,7 +63,12 @@ public class DocumentRaw {
     private Instant loadedAt;
 
     public static DocumentRaw of(String docKey, int version, String content, String contentHash) {
+        return of(docKey, version, content, contentHash, null);
+    }
+
+    public static DocumentRaw of(String docKey, int version, String content, String contentHash, String docType) {
         DocumentRaw raw = new DocumentRaw();
+        raw.docType = docType;
         raw.docKey = docKey;
         raw.version = version;
         raw.content = content;

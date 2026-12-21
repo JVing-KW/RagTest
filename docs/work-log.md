@@ -514,6 +514,20 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 - 이미 올라간 커밋은 기록을 다시 써야 바뀌므로 그대로 두었다.
 - 권장: GitHub Settings → Emails에서 "Block command line pushes that expose my email"을 켜 두면 개인 이메일로 된 커밋은 푸시가 거부된다.
 
+## 2026-12-21: 법령을 조문·항 단위로 자르고 개정 때 바뀐 조·항만 update
+- 요청: 형법 같은 법령을 임베딩하고 싶다. 원본을 저장하고, 조문과 항을 식별키로 잡아서 법이 바뀌어도 insert 가 아니라 update 로 벡터 DB 에 저장.
+- 출처: 국가법령정보센터(law.go.kr) 본문을 저장하거나 Open API(open.law.go.kr, 인증값 필요)로 받는다. 법령은 저작권 보호 대상이 아니다(저작권법 제7조).
+- 구현 (RagTest `law/LawChunker`, ragbatch 에 같은 코드)
+  - 항(①, ②…)마다 청크 하나, 항이 없으면 조문 전체. 호는 항에 포함. 삭제된 조문·부칙은 뺀다. 첫 줄에 법령 이름과 편·장·절
+  - 청크 id = (문서 이름, `law`, `제4조의2 제1항`)의 UUID. 버전이 없어 개정돼도 같은 행이 수정된다(pgvector upsert)
+  - 청크 텍스트 해시(`chunk_hash`)로 비교: 새 조·항 insert, 바뀐 조·항만 다시 임베딩해 update, 그대로인 조·항은 메타데이터만, 없어진 조문 delete
+  - 원본은 `document_raw` 에 버전별로 (`doc_type=law` 추가). 바뀐 조·항이 9개 이상이면 ragbatch 대기열로
+  - ragbatch 는 재시작하면 다시 비교한다. 읽은 개수로 건너뛰면 비교 대상이 줄어든 목록에서 남은 조·항을 놓치기 때문(테스트로 확인)
+  - 지식 화면에 "법령으로 등록" 체크, API `type=law`, 응답에 추가·수정·삭제·그대로 개수
+- 확인: 형식이 같은 가상 법령, 실제 RDS 의 별도 테스트 테이블, Mac `bge-m3` 로 v1(배치) → v2(항 1개 수정: 같은 id 행의 임베딩만 바뀜) → v3(수정·신설·삭제, 배치) → 같은 내용 재업로드(`UNCHANGED`), 검색에서 해당 항이 1위. 끝난 뒤 테스트 데이터 삭제
+- 테스트: RagTest 37개, ragbatch 12개. 두 프로젝트가 같은 청크를 만드는지 지문(fingerprint) 값으로 비교
+- 실제 형법은 아직 넣지 않았다
+
 ---
 
 ## 다음 할 일
@@ -532,3 +546,4 @@ Ollama `/api/show`로 확인해 보니, Colab에 받아 둔 `qwen3:4b`는 thinki
 13. Colab이 켜졌을 때 실제 모델로 `/api/agent`와 문서 버전 업로드 확인
 14. ragbatch 저녁 9시 자동 실행 확인 (실제 큰 문서를 올린 뒤 다음 날 `~/Library/Logs/ragbatch.log` 확인)
 15. Colab이 꺼져도 질문 검색을 벡터로 하려면 질문 임베딩도 Colab 밖(임베딩 API 등)으로 옮기는 방안 검토
+16. 실제 형법 본문(law.go.kr)을 법령으로 올려 조문·항 수가 맞는지 확인. 필요하면 Open API 로 받아 오는 스크립트

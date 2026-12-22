@@ -114,7 +114,7 @@ sudo systemctl restart ragtest
 |---|---|---|
 | 22 | 내 IP | SSH |
 | 80 | 0.0.0.0/0 | 웹 |
-| 443 | 0.0.0.0/0 | HTTPS (나중에) |
+| 443 | 0.0.0.0/0 | HTTPS (나중에, `docs/domain-https.md`) |
 
 8080은 열지 않습니다. nginx가 서버 안에서 넘겨주기 때문입니다.
 

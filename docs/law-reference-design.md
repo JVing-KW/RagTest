@@ -1,6 +1,6 @@
 # 형법 조문 참조 연결 설계
 
-작성 2026-12-22 · 상태: **설계 (구현 전)** · 대상: RagTest, ragbatch
+작성 2026-12-22 · 상태: **구현·배포 완료 (2026-12-25)**. 테이블 대신 메모리 색인을 쓰는 등 달라진 점은 [law-reference-changes.md](law-reference-changes.md) 5장
 
 > 그림은 Mermaid 로 그렸습니다. GitHub, VS Code(Markdown Preview Mermaid Support), IntelliJ 에서 그림으로 보입니다.
 

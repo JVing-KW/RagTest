@@ -75,6 +75,7 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | `agent/AgentService.java` | 에이전트 반복 (모델 호출 → 도구 실행 → 결과 추가, 최대 `agent.max-steps`회) |
 | `agent/AgentTools.java` | 에이전트 도구: 문서 검색, 문서 목록, 현재 시각 |
 | `llm/OllamaHealth.java` | Colab Ollama 응답 확인 (`/api/tags`, 3초 제한, 20초 캐시) |
+| `llm/MacVectorSearch.java` | 예비 경로의 Mac 벡터 검색 (터널로 Mac 의 bge-m3 임베딩, 모델이 올라와 있을 때만, 뒤에서 모델 올리기) |
 | `llm/ClaudeFallback.java` | 예비 답변 모델 (Anthropic Java SDK, 스트리밍, 거절 시 서버 측 fallback, 일일 사용 한도) |
 
 ### API
@@ -104,7 +105,9 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 | 임베딩 차원 | 1024 | `EMBEDDING_DIMENSIONS` |
 | 청크 크기 / 겹침 | 500 / 50 토큰 (`TokenTextSplitter`) | `DocumentIngestionService` |
 | 검색 개수 (top-k) | 4 | `rag.top-k` |
-| 유사도 임계값 | 0.4 | `RAG_SIMILARITY_THRESHOLD` |
+| 유사도 임계값 (벡터 검색) | 0.5 (이보다 낮은 청크는 근거·출처 모두에서 뺌) | `RAG_SIMILARITY_THRESHOLD` |
+| 관련도 임계값 (키워드 검색) | 0.34 | `RAG_KEYWORD_SIMILARITY_THRESHOLD` |
+| 관련 조문 덧붙이기 | 켬, 최대 3개 (`docs/law-reference-changes.md`) | `RAG_LAW_REFERENCE`, `RAG_LAW_REFERENCE_MAX_EXTRA` |
 | 거리 함수 / 인덱스 | 코사인 거리 / HNSW | `spring.ai.vectorstore.pgvector.*` |
 | 답변 방식 | 하이브리드: 문서 우선, 없으면 일반 지식 + 안내 문구 | `RagConfig` |
 | 모델 자동 다운로드 | 안 함 (`pull-model-strategy=never`) | Colab에서 미리 받아 둠 |
@@ -113,17 +116,23 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 
 ## 3-1. Colab 이 꺼졌을 때 (예비 경로)
 
-Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, 질문은 다음 경로로 처리합니다 (`RagService`).
+Colab(Ollama)이 응답하지 않으면 답변은 Claude 가 만들고, 문서는 Mac 이 켜져 있으면 Mac 의 bge-m3 로 벡터 검색, 아니면 키워드로 찾습니다 (`RagService`).
 
 | 기능 | Colab 켜짐 | Colab 꺼짐 |
 |---|---|---|
-| 채팅 (`/api/chat`, `/api/chat/stream`) | bge-m3 벡터 검색 + qwen2.5:7b | **키워드 검색**(`DocumentQueryService.keywordSearch`) + **Claude** (`ANTHROPIC_API_KEY` 가 있을 때) |
+| 채팅 (`/api/chat`, `/api/chat/stream`) | bge-m3 벡터 검색 + qwen2.5:7b | **Mac 벡터 검색**(`MacVectorSearch`, Mac 이 켜져 있고 모델이 올라와 있을 때) 또는 **키워드 검색**(`DocumentQueryService.keywordSearch`) + **Claude** (`ANTHROPIC_API_KEY` 가 있을 때) |
 | 에이전트 (`/api/agent`) | qwen2.5:7b + 도구 | 503 |
 | 문서 등록 | bge-m3 임베딩 | 503 |
 
+- Mac 벡터 검색: Mac 이 EC2 로 SSH 역방향 터널을 연다(`deploy/install-mac-tunnel.sh`, launchd `com.ragtest.mac-tunnel`). EC2 의 `127.0.0.1:11435` → Mac 의 Ollama `127.0.0.1:11434`. 인터넷에 새로 여는 포트는 없음
+  - 문서를 넣을 때와 같은 bge-m3 라 같은 테이블(`vector_store_bge_m3`)을 그대로 검색. 질문 문장·top-k·임계값은 Colab 경로와 같음
+  - Mac(M1, 8GB)은 모델을 올리는 데 40~60초 걸리고, 올라온 뒤에는 임베딩 0.1~2초. 그래서 `GET /api/ps` 로 모델이 올라와 있을 때만 쓰고, 내려가 있으면 그 질문은 키워드 검색으로 답하면서 뒤에서 모델을 올림. 요청마다 `keep_alive`(기본 1시간)를 보내 계속 올려 둠
+  - 상태 확인은 20초 동안 기억, 임베딩 응답이 10초를 넘거나 실패하면 키워드 검색으로
+  - 설정: `BACKUP_EMBEDDING_URL`(EC2: `http://127.0.0.1:11435`, 비우면 꺼짐), `BACKUP_EMBEDDING_KEEP_ALIVE`(기본 `1h`)
 - 키워드 검색: 질문에서 2글자 이상 낱말을 뽑고(조사·어미 제거, "사기죄 → 사기"처럼 죄·범 떼기, 흔한 말 제거, 최대 8개) 점수가 높은 청크부터 `top-k` 개
   - 점수 = Σ 낱말 가중치 × (본문 1 + 조문 제목 1 + 문서 이름 1) × (이번 질문 2, 직전 질문 1). 가중치는 드문 낱말일수록 높음(IDF: log(전체 청크 수 / 그 낱말이 든 청크 수) + 1)
   - 직전 질문 낱말은 이번 질문 낱말을 다 넣고 남은 자리만 채우고, 이번 질문 낱말이 하나도 안 맞는 청크는 뺌 (앞 대화 주제의 문서가 끼어들지 않게)
+  - 관련도(화면의 "관련도", 0~1)는 순위 점수와 따로: 이번 질문 낱말 가중치 합 중 본문·조문 제목·문서 이름 어디에든 들어 있는 낱말의 비율. 문서에 없는 낱말도 합에는 넣음. `rag.keyword-similarity-threshold`(0.34)보다 낮으면 근거·출처에서 뺌
   - 확인 (2026-12-22, 사이트): 존속살해 → 제250조, 사기죄 → 제347조, 외환죄 예비 → 제101조 근거로 답변. 위브솔루션즈 인증, 오라클피부과 진료 시간도 문서 근거로 답변
 - 비용 보호: IP 당 하루 20회, 전체 하루 200회. 넘으면 SSE `error` 이벤트로 안내
 - 응답의 `meta.model` 과 `chat_log.model` 에 `claude-opus-5-5 (예비)` 처럼 표시
@@ -238,9 +247,12 @@ Colab(Ollama)이 응답하지 않으면 질문 임베딩도 할 수 없어서, �
 | `OLLAMA_EMBEDDING_MODEL` | 백엔드 | bge-m3 |
 | `EMBEDDING_DIMENSIONS` | 백엔드 | 1024 |
 | `VECTOR_TABLE` | 백엔드 | vector_store_bge_m3 |
-| `RAG_SIMILARITY_THRESHOLD` | 백엔드 | 0.4 |
+| `RAG_SIMILARITY_THRESHOLD` | 백엔드 | 0.5 (벡터 검색) |
+| `RAG_KEYWORD_SIMILARITY_THRESHOLD` | 백엔드 | 0.34 (키워드 검색) |
+| `RAG_LAW_REFERENCE`, `RAG_LAW_REFERENCE_MAX_EXTRA` | 백엔드 | true, 3 (관련 조문 덧붙이기) |
 | `AGENT_MAX_STEPS` | 백엔드 | 4 (에이전트 도구 사용 반복 한도) |
 | `INGEST_BATCH_MIN_CHUNKS` | 백엔드 | 9 (청크가 이 수 이상이면 배치 대기열로) |
+| `BACKUP_EMBEDDING_URL` | 백엔드 | (빈값 = 꺼짐). 예비 경로에서 쓸 Mac Ollama 주소. EC2 는 `http://127.0.0.1:11435` (Mac 터널) |
 | `ANTHROPIC_API_KEY` | 백엔드 | (빈값 = 예비 모델 꺼짐). Colab 이 꺼져 있을 때만 Claude API 로 답함, 사용량만큼 과금 |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `ANTHROPIC_MAX_TOKENS` | 백엔드 | claude-opus-5-5, medium, 4096 |
 | `ANTHROPIC_DAILY_LIMIT_PER_IP`, `ANTHROPIC_DAILY_LIMIT_TOTAL` | 백엔드 | 20, 200 (한국 시간 하루 기준 예비 모델 사용 한도, 서버 재시작 시 초기화) |

@@ -89,6 +89,39 @@ public class DocumentQueryService {
 
     // ---------------------------------------------------------------- 법령 (조문·항 단위로 고치기)
 
+    /** 법령 청크가 바뀌었는지 알아보는 값: 문서마다 이름, 청크 수, 가장 낮은·높은 버전 */
+    public String lawSignature() {
+        return String.join("|", jdbc.queryForList("""
+                select concat_ws(':', metadata->>'source', count(*),
+                                 min((metadata->>'version')::int), max((metadata->>'version')::int))
+                from %s
+                where metadata->>'doc_type' = 'law'
+                group by metadata->>'source'
+                order by 1
+                """.formatted(table), String.class));
+    }
+
+    /** 모든 법령의 조문·항 청크를 문서별로 조문 순서대로 */
+    public List<LawReferenceExpander.LawChunk> lawChunks() {
+        return jdbc.query("""
+                select id::text as id, content,
+                       metadata->>'source' as source,
+                       metadata->>'parent_document_id' as parent_id,
+                       (metadata->>'chunk_index')::int as chunk_index,
+                       metadata->>'article' as article,
+                       metadata->>'article_title' as article_title,
+                       (metadata->>'paragraph')::int as paragraph,
+                       metadata->>'heading' as heading
+                from %s
+                where metadata->>'doc_type' = 'law'
+                order by 3, 5
+                """.formatted(table),
+                (rs, i) -> new LawReferenceExpander.LawChunk(
+                        rs.getString("id"), rs.getString("source"), rs.getString("parent_id"), rs.getInt("chunk_index"),
+                        rs.getString("article"), rs.getString("article_title"), rs.getInt("paragraph"),
+                        rs.getString("heading"), rs.getString("content")));
+    }
+
     /** 이 문서의 청크 id → chunk_hash (조문·항 단위 청크가 아니면 hash 는 null) */
     public java.util.Map<String, String> chunkHashes(String source) {
         java.util.Map<String, String> hashes = new java.util.HashMap<>();
@@ -127,7 +160,7 @@ public class DocumentQueryService {
     /**
      * 임베딩 없이 하는 키워드 검색 (Colab 이 꺼져 질문을 임베딩할 수 없을 때 쓴다).
      * 질문에서 뽑은 낱말이 많이 들어 있는 청크부터 돌려준다. 드문 낱말일수록, 조문 제목이나 문서 이름에 있을수록
-     * 점수가 높다. score 는 얻은 점수 / 얻을 수 있는 최대 점수.
+     * 순위가 높다. score(관련도)는 질문 낱말 가중치 중 그 청크에 들어 있는 비율 (아래 3-인자 메서드 참고).
      */
     public List<org.springframework.ai.document.Document> keywordSearch(String query, int topK) {
         return keywordSearch(query, null, topK);
@@ -140,6 +173,10 @@ public class DocumentQueryService {
      *   <li>이번 질문 낱말은 2점, 직전 질문 낱말은 1점</li>
      *   <li>이번 질문 낱말이 하나도 안 맞는 청크는 빼서, 앞 대화 주제의 문서가 끼어들지 않게 한다</li>
      * </ul>
+     * 돌려주는 score(관련도, 0~1)는 순위 점수와 따로 계산한다: 이번 질문 낱말의 가중치(IDF) 합 중
+     * 본문·조문 제목·문서 이름 어디에든 들어 있는 낱말의 비율. 문서에 없는 낱말도 합에는 넣는다.
+     * 이번 질문 낱말이 없으면 직전 질문 낱말로 계산한다.
+     * 벡터 유사도와 값의 분포가 달라서 기준도 따로 둔다(rag.keyword-similarity-threshold).
      */
     public List<org.springframework.ai.document.Document> keywordSearch(String query, String previousQuestion, int topK) {
         List<String> primary = keywords(query);
@@ -155,10 +192,12 @@ public class DocumentQueryService {
         if (primary.isEmpty() && secondary.isEmpty()) {
             return List.of();
         }
-        // 낱말마다 들어 있는 청크 수를 세서, 드문 낱말일수록 높은 점수(IDF). 어디에도 없는 낱말은 뺀다
+        // 낱말마다 들어 있는 청크 수를 세서, 드문 낱말일수록 높은 점수(IDF). 어디에도 없는 낱말은 검색에서 뺀다
         List<String> all = new java.util.ArrayList<>(primary);
         all.addAll(secondary);
-        java.util.Map<String, Double> weight = idf(all);
+        java.util.Map<String, Double> weight = new java.util.HashMap<>();
+        double absentWeight = idf(all, weight);
+        List<String> asked = primary;
         primary = primary.stream().filter(weight::containsKey).toList();
         secondary = secondary.stream().filter(weight::containsKey).toList();
         if (primary.isEmpty() && secondary.isEmpty()) {
@@ -169,7 +208,6 @@ public class DocumentQueryService {
         StringBuilder score = new StringBuilder("0");
         StringBuilder primaryHits = new StringBuilder("0");
         List<Object> args = new java.util.ArrayList<>();
-        double max = 0;
         for (String term : primary) {
             double w = weight.get(term) * 2;
             score.append(String.format(java.util.Locale.ROOT, " + %.4f * ((case when content ilike ? escape '\\' then 1 else 0 end)", w))
@@ -179,7 +217,6 @@ public class DocumentQueryService {
             args.add(like(term));
             args.add(like(term));
             args.add(like(term));
-            max += w * 3;
         }
         for (String term : secondary) {
             double w = weight.get(term);
@@ -189,10 +226,25 @@ public class DocumentQueryService {
             args.add(like(term));
             args.add(like(term));
             args.add(like(term));
-            max += w * 3;
         }
         for (String term : primary) {
             args.add(like(term));
+        }
+        // 관련도: 이번 질문(없으면 직전 질문) 낱말 가중치 중 청크에 들어 있는 비율
+        List<String> coverTerms = primary.isEmpty() ? secondary : primary;
+        StringBuilder coverage = new StringBuilder("0");
+        // 문서에 없는 낱말도 분모에는 넣는다. 빼면 "손흥민 어느 팀이야?" 가 "어느" 만 맞아도 관련도 1.0 이 된다
+        long absent = primary.isEmpty() ? 0 : asked.size() - primary.size();
+        double coverTotal = absent * absentWeight;
+        for (String term : coverTerms) {
+            double w = weight.get(term);
+            coverage.append(String.format(java.util.Locale.ROOT, " + %.4f * (case when content ilike ? escape '\\' ", w))
+                    .append("or metadata->>'article_title' ilike ? escape '\\' ")
+                    .append("or metadata->>'source' ilike ? escape '\\' then 1 else 0 end)");
+            args.add(like(term));
+            args.add(like(term));
+            args.add(like(term));
+            coverTotal += w;
         }
         // 이번 질문에서 낱말을 하나도 못 뽑았으면(예: "그건?") 직전 질문 낱말만으로 찾는다
         String filter = primary.isEmpty() ? "score > 0" : "primary_hits > 0";
@@ -204,14 +256,15 @@ public class DocumentQueryService {
                            metadata->>'parent_document_id' as parent_id,
                            metadata->>'chunk_index' as chunk_index,
                            (%s) as score,
-                           (%s) as primary_hits
+                           (%s) as primary_hits,
+                           (%s) as coverage
                     from %s
                 ) t
                 where %s
                 order by score desc, length(content)
                 limit ?
-                """.formatted(score, primaryHits, table, filter);
-        double total = max;
+                """.formatted(score, primaryHits, coverage, table, filter);
+        double coverMax = coverTotal;
         return jdbc.query(sql, (rs, i) -> {
             java.util.Map<String, Object> metadata = new java.util.HashMap<>();
             metadata.put("source", rs.getString("source") == null ? "unknown" : rs.getString("source"));
@@ -225,28 +278,30 @@ public class DocumentQueryService {
                     .id(rs.getString("id"))
                     .text(rs.getString("content"))
                     .metadata(metadata)
-                    .score(Math.min(1.0, rs.getDouble("score") / total))
+                    .score(Math.min(1.0, rs.getDouble("coverage") / coverMax))
                     .build();
         }, args.toArray());
     }
 
-    /** 낱말 → log(전체 청크 수 / 그 낱말이 든 청크 수) + 1. 어떤 청크에도 없는 낱말은 넣지 않는다 */
-    private java.util.Map<String, Double> idf(List<String> terms) {
+    /**
+     * 낱말 → log(전체 청크 수 / 그 낱말이 든 청크 수) + 1 을 weights 에 넣는다. 어떤 청크에도 없는 낱말은 넣지 않는다.
+     * @return 문서에 없는 낱말의 가중치 (청크 하나에만 있는 낱말과 같게)
+     */
+    private double idf(List<String> terms, java.util.Map<String, Double> weights) {
         StringBuilder cols = new StringBuilder("count(*) as n");
         for (int i = 0; i < terms.size(); i++) {
             cols.append(", count(*) filter (where content ilike ? escape '\\') as d").append(i);
         }
         Object[] args = terms.stream().map(DocumentQueryService::like).toArray();
         return jdbc.queryForObject("select %s from %s".formatted(cols, table), (rs, row) -> {
-            java.util.Map<String, Double> w = new java.util.HashMap<>();
             long n = rs.getLong("n");
             for (int i = 0; i < terms.size(); i++) {
                 long d = rs.getLong("d" + i);
                 if (d > 0) {
-                    w.put(terms.get(i), Math.log((double) n / d) + 1);
+                    weights.put(terms.get(i), Math.log((double) n / d) + 1);
                 }
             }
-            return w;
+            return Math.log(Math.max(n, 1)) + 1;
         }, args);
     }
 

@@ -9,6 +9,9 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import com.example.ragtest.service.LawReferenceExpander;
+import com.example.ragtest.service.LawReferenceVectorStore;
+
 @Configuration
 @EnableConfigurationProperties(RagProperties.class)
 public class RagConfig {
@@ -38,8 +41,10 @@ public class RagConfig {
             """;
 
     @Bean
-    ChatClient ragChatClient(ChatClient.Builder builder, VectorStore vectorStore, RagProperties properties) {
-        QuestionAnswerAdvisor ragAdvisor = QuestionAnswerAdvisor.builder(vectorStore)
+    ChatClient ragChatClient(ChatClient.Builder builder, VectorStore vectorStore, RagProperties properties,
+                             LawReferenceExpander lawReferenceExpander) {
+        QuestionAnswerAdvisor ragAdvisor = QuestionAnswerAdvisor
+                .builder(new LawReferenceVectorStore(vectorStore, lawReferenceExpander))
                 .searchRequest(SearchRequest.builder()
                         .topK(properties.topK())
                         .similarityThreshold(properties.similarityThreshold())

@@ -27,6 +27,7 @@ import com.example.ragtest.chat.ChatLogRepository;
 import com.example.ragtest.config.RagConfig;
 import com.example.ragtest.config.RagProperties;
 import com.example.ragtest.llm.ClaudeFallback;
+import com.example.ragtest.llm.MacVectorSearch;
 import com.example.ragtest.llm.OllamaHealth;
 
 import reactor.core.publisher.Flux;
@@ -51,11 +52,14 @@ public class RagService {
     private final ClaudeFallback claude;
     private final DocumentQueryService documentQueryService;
     private final RagProperties ragProperties;
+    private final MacVectorSearch macVectorSearch;
+    private final LawReferenceExpander lawReferenceExpander;
 
     public RagService(ChatClient ragChatClient, ChatLogRepository chatLogRepository,
                       @Value("${spring.ai.ollama.chat.options.model}") String defaultModel,
                       OllamaHealth ollamaHealth, ClaudeFallback claude,
-                      DocumentQueryService documentQueryService, RagProperties ragProperties) {
+                      DocumentQueryService documentQueryService, RagProperties ragProperties,
+                      MacVectorSearch macVectorSearch, LawReferenceExpander lawReferenceExpander) {
         this.ragChatClient = ragChatClient;
         this.chatLogRepository = chatLogRepository;
         this.defaultModel = defaultModel;
@@ -63,6 +67,8 @@ public class RagService {
         this.claude = claude;
         this.documentQueryService = documentQueryService;
         this.ragProperties = ragProperties;
+        this.macVectorSearch = macVectorSearch;
+        this.lawReferenceExpander = lawReferenceExpander;
     }
 
     /** Colab(Ollama)이 꺼져 있고 예비 모델이 설정돼 있으면 예비 경로로 답한다 */
@@ -160,10 +166,11 @@ public class RagService {
         return Flux.concat(Flux.just(event("meta", Map.of("model", model))), body);
     }
 
-    // ------------------------------------------------------------------ 예비 경로 (Colab 꺼짐 → 키워드 검색 + Claude)
+    // ------------------------------------------------------------------ 예비 경로 (Colab 꺼짐 → Mac 벡터 검색 또는 키워드 검색 + Claude)
 
     /**
-     * Colab 이 꺼지면 질문 임베딩도 못 하므로 문서는 키워드로 찾고, 답변은 Claude 가 만든다.
+     * Colab 이 꺼지면 답변은 Claude 가 만든다. 문서는 Mac 이 켜져 있으면 Mac 의 bge-m3 로 벡터 검색하고,
+     * 아니면 키워드로 찾는다 (fallbackDocuments).
      * 이벤트 형식은 일반 스트리밍과 같다 (meta 의 model 에 예비 모델 이름이 들어간다).
      */
     private Flux<ServerSentEvent<Object>> streamFallback(ChatCommand cmd) {
@@ -232,12 +239,40 @@ public class RagService {
     }
 
     /**
-     * 키워드 검색. 직전 질문은 "(직전 질문: …)" 글자째 붙이지 않고 따로 넘겨서, 이번 질문 낱말을 밀어내지 않고
-     * 낮은 점수로만 보탠다 (DocumentQueryService.keywordSearch 참고)
+     * 예비 경로의 문서 검색.
+     * <ol>
+     *   <li>Mac 이 켜져 있으면 Mac 의 bge-m3 로 벡터 검색 (Colab 경로와 같은 질문 문장, 같은 top-k·임계값)</li>
+     *   <li>아니면 키워드 검색 (keywordDocuments)</li>
+     * </ol>
+     * 찾은 법령 조문에는 번호로 연결된 조문을 덧붙인다 (Colab 경로는 RagConfig 의 LawReferenceVectorStore 가 한다).
      */
     private List<Document> fallbackDocuments(ChatCommand cmd) {
+        return lawReferenceExpander.expand(withPreviousQuestion(cmd), searchFallback(cmd));
+    }
+
+    private List<Document> searchFallback(ChatCommand cmd) {
+        java.util.Optional<List<Document>> vector = macVectorSearch.search(
+                withPreviousQuestion(cmd), ragProperties.topK(), ragProperties.similarityThreshold());
+        if (vector.isPresent()) {
+            log.info("예비 경로 문서 검색: Mac 벡터 검색 {}건", vector.get().size());
+            return vector.get();
+        }
+        List<Document> docs = keywordDocuments(cmd);
+        log.info("예비 경로 문서 검색: 키워드 검색 {}건", docs.size());
+        return docs;
+    }
+
+    /**
+     * 키워드 검색. 직전 질문은 "(직전 질문: …)" 글자째 붙이지 않고 따로 넘겨서, 이번 질문 낱말을 밀어내지 않고
+     * 낮은 점수로만 보탠다 (DocumentQueryService.keywordSearch 참고).
+     * 관련도가 rag.keyword-similarity-threshold 보다 낮은 청크는 근거와 출처에서 뺀다.
+     */
+    private List<Document> keywordDocuments(ChatCommand cmd) {
         try {
-            return documentQueryService.keywordSearch(cmd.question(), previousQuestion(cmd), ragProperties.topK());
+            return documentQueryService.keywordSearch(cmd.question(), previousQuestion(cmd), ragProperties.topK())
+                    .stream()
+                    .filter(d -> d.getScore() == null || d.getScore() >= ragProperties.keywordSimilarityThreshold())
+                    .toList();
         } catch (RuntimeException e) {
             log.warn("키워드 검색 실패: {}", e.getMessage());
             return List.of();
@@ -373,8 +408,9 @@ public class RagService {
     public record Answer(String answer, List<String> sources) {
     }
 
-    /** 화면의 출처 표시에 쓰는 검색 청크 */
-    public record SourceChunk(String source, String documentId, Integer chunkIndex, Double score, String content) {
+    /** 화면의 출처 표시에 쓰는 검색 청크. relatedTo 는 관련 조문으로 덧붙인 청크에만 있다 (연결된 조문, 예: 제250조) */
+    public record SourceChunk(String source, String documentId, Integer chunkIndex, Double score, String content,
+                              String relatedTo) {
 
         public static SourceChunk from(Document d) {
             Map<String, Object> m = d.getMetadata();
@@ -385,7 +421,8 @@ public class RagService {
                     m.get("parent_document_id") == null ? null : String.valueOf(m.get("parent_document_id")),
                     index instanceof Number n ? n.intValue() : null,
                     d.getScore(),
-                    text.length() > 800 ? text.substring(0, 800) + "…" : text);
+                    text.length() > 800 ? text.substring(0, 800) + "…" : text,
+                    (String) m.get(LawReferenceExpander.RELATED_TO));
         }
     }
 }

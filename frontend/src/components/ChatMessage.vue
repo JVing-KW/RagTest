@@ -22,10 +22,17 @@ const body = computed(() => {
   return isGeneral.value ? c.trimStart().slice(GENERAL_NOTICE.length).trimStart() : c
 })
 
+// 관련도가 이보다 낮은 출처는 보이지 않는다 (백엔드 기준 중 낮은 쪽: 벡터 0.5, 키워드 0.34).
+// 지금은 백엔드가 이미 빼고 보내므로, 기준을 바꾸기 전에 저장된 예전 대화의 출처를 가리는 용도다
+const MIN_SOURCE_SCORE = 0.34
+const visibleSources = computed(() =>
+  (m.value.sources ?? []).filter((s) => s.score == null || s.score >= MIN_SOURCE_SCORE),
+)
+
 // 출처를 문서 이름별로 묶는다
 const sourceGroups = computed(() => {
   const map = new Map()
-  for (const s of m.value.sources ?? []) {
+  for (const s of visibleSources.value) {
     if (!map.has(s.source)) map.set(s.source, [])
     map.get(s.source).push(s)
   }
@@ -83,7 +90,7 @@ const seconds = computed(() => (m.value.elapsedMs ? (m.value.elapsedMs / 1000).t
       <div class="assistant-name">
         {{ m.model || '답변' }}
         <span v-if="isGeneral" class="badge warn" title="검색된 문서와 관련이 없어 모델의 일반 지식으로 답했습니다">일반 지식</span>
-        <span v-else-if="m.sources?.length && !m.streaming" class="badge ok">문서 근거</span>
+        <span v-else-if="visibleSources.length && !m.streaming" class="badge ok">문서 근거</span>
       </div>
 
       <!-- 생각 과정 -->

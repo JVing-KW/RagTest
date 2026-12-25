@@ -269,7 +269,8 @@ function useSuggestion(s) {
           <article v-for="(c, i) in sourceView.chunks" :key="i" class="chunk">
             <div class="chunk-head">
               <span>청크 #{{ c.chunkIndex ?? '?' }}</span>
-              <span v-if="c.score != null" class="score">관련도 {{ c.score.toFixed(3) }}</span>
+              <span v-if="c.relatedTo" class="score">관련 조문 · {{ c.relatedTo }}와 연결</span>
+              <span v-else-if="c.score != null" class="score">관련도 {{ c.score.toFixed(3) }}</span>
             </div>
             <pre>{{ c.content }}</pre>
           </article>

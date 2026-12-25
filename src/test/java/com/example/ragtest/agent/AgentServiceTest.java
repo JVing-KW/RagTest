@@ -38,7 +38,7 @@ class AgentServiceTest {
 
     private final VectorStore vectorStore = mock(VectorStore.class);
     private final ChatLogRepository chatLogRepository = mock(ChatLogRepository.class);
-    private final AgentTools tools = new AgentTools(vectorStore, mock(DocumentQueryService.class), new RagProperties(4, 0.4));
+    private final AgentTools tools = new AgentTools(vectorStore, mock(DocumentQueryService.class), new RagProperties(4, 0.4, 0.35, new RagProperties.LawReference(true, 3)));
     private final ScriptedModel model = new ScriptedModel();
 
     private AgentService service(int maxSteps) {

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { settings } from '../stores/settings'
-import { copyText, toast } from '../utils'
+import { copyText, splitGeneralNotice, toast } from '../utils'
 import Icon from './Icon.vue'
 import Markdown from './Markdown.vue'
 
@@ -12,21 +12,20 @@ const props = defineProps({
 })
 const emit = defineEmits(['regenerate', 'edit', 'open-sources'])
 
-// 백엔드 프롬프트가 붙이는 안내 문구. 본문에서 떼어 배지로 보여 준다
-const GENERAL_NOTICE = '(등록된 문서에 없는 내용이라 일반 지식으로 답변합니다)'
-
 const m = computed(() => props.message)
-const isGeneral = computed(() => m.value.role === 'assistant' && (m.value.content ?? '').trimStart().startsWith(GENERAL_NOTICE))
-const body = computed(() => {
-  const c = m.value.content ?? ''
-  return isGeneral.value ? c.trimStart().slice(GENERAL_NOTICE.length).trimStart() : c
-})
+// 일반 지식으로 답했다는 안내 문구는 본문에서 떼어 배지로 보여 준다
+const parsed = computed(() =>
+  m.value.role === 'assistant' ? splitGeneralNotice(m.value.content) : { general: false, body: m.value.content ?? '' },
+)
+const isGeneral = computed(() => parsed.value.general)
+const body = computed(() => parsed.value.body)
 
 // 관련도가 이보다 낮은 출처는 보이지 않는다 (백엔드 기준 중 낮은 쪽: 벡터 0.5, 키워드 0.34).
 // 지금은 백엔드가 이미 빼고 보내므로, 기준을 바꾸기 전에 저장된 예전 대화의 출처를 가리는 용도다
 const MIN_SOURCE_SCORE = 0.34
+// 일반 지식으로 답했으면 검색된 문서를 쓰지 않은 것이므로 출처를 모두 숨긴다
 const visibleSources = computed(() =>
-  (m.value.sources ?? []).filter((s) => s.score == null || s.score >= MIN_SOURCE_SCORE),
+  isGeneral.value ? [] : (m.value.sources ?? []).filter((s) => s.score == null || s.score >= MIN_SOURCE_SCORE),
 )
 
 // 출처를 문서 이름별로 묶는다

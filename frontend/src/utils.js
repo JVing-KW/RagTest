@@ -88,3 +88,16 @@ export function formatDateTime(value) {
   if (!value) return '-'
   return new Date(value).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })
 }
+
+// 백엔드 프롬프트(RagConfig)가 붙이게 하는 안내 문구
+const GENERAL_NOTICE = '(등록된 문서에 없는 내용이라 일반 지식으로 답변합니다)'
+
+/** 답변 앞부분에 안내 문구가 있으면 떼어 낸다. 모델이 제목이나 정답을 먼저 쓰고 그다음에 붙이기도 한다 */
+export function splitGeneralNotice(content) {
+  const text = content ?? ''
+  const at = text.indexOf(GENERAL_NOTICE)
+  if (at < 0 || at > 200) return { general: false, body: text }
+  const before = text.slice(0, at).trimEnd()
+  const after = text.slice(at + GENERAL_NOTICE.length).trimStart()
+  return { general: true, body: before ? `${before}\n\n${after}` : after }
+}

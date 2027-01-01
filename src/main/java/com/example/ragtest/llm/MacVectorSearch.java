@@ -50,6 +50,7 @@ public class MacVectorSearch {
     private static final long CACHE_MS = 20_000;
 
     private final VectorStore vectorStore;
+    private final OllamaEmbeddingModel embeddingModel;
     private final URI psUri;
     private final URI embedUri;
     private final Pattern loadedModel;
@@ -74,6 +75,7 @@ public class MacVectorSearch {
                            JdbcTemplate jdbcTemplate) {
         if (baseUrl == null || baseUrl.isBlank()) {
             this.vectorStore = null;
+            this.embeddingModel = null;
             this.psUri = null;
             this.embedUri = null;
             this.loadedModel = null;
@@ -99,6 +101,7 @@ public class MacVectorSearch {
                 .ollamaApi(api)
                 .options(OllamaEmbeddingOptions.builder().model(model).keepAlive(keepAlive).build())
                 .build();
+        this.embeddingModel = embedding;
         // 빈으로 등록하지 않는다 (등록하면 자동 설정된 기본 PgVectorStore 가 만들어지지 않음). 테이블은 이미 있으므로 만들지 않는다
         PgVectorStore store = PgVectorStore.builder(jdbcTemplate, embedding)
                 .vectorTableName(table)
@@ -129,6 +132,20 @@ public class MacVectorSearch {
                     .build()));
         } catch (RuntimeException e) {
             log.warn("Mac 벡터 검색 실패 → 키워드 검색: {}", e.getMessage());
+            checkedAt = 0;
+            return Optional.empty();
+        }
+    }
+
+    /** Mac 으로 임베딩만 한다 (판례 검색용). 쓸 수 없는 상태면 빈 값 */
+    public Optional<List<float[]>> embed(List<String> texts) {
+        if (embeddingModel == null || state() != State.READY) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(embeddingModel.embed(texts));
+        } catch (RuntimeException e) {
+            log.warn("Mac 임베딩 실패: {}", e.getMessage());
             checkedAt = 0;
             return Optional.empty();
         }

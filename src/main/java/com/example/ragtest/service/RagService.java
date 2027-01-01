@@ -54,12 +54,14 @@ public class RagService {
     private final RagProperties ragProperties;
     private final MacVectorSearch macVectorSearch;
     private final LawReferenceExpander lawReferenceExpander;
+    private final PrecedentSearch precedentSearch;
 
     public RagService(ChatClient ragChatClient, ChatLogRepository chatLogRepository,
                       @Value("${spring.ai.ollama.chat.options.model}") String defaultModel,
                       OllamaHealth ollamaHealth, ClaudeFallback claude,
                       DocumentQueryService documentQueryService, RagProperties ragProperties,
-                      MacVectorSearch macVectorSearch, LawReferenceExpander lawReferenceExpander) {
+                      MacVectorSearch macVectorSearch, LawReferenceExpander lawReferenceExpander,
+                      PrecedentSearch precedentSearch) {
         this.ragChatClient = ragChatClient;
         this.chatLogRepository = chatLogRepository;
         this.defaultModel = defaultModel;
@@ -69,6 +71,7 @@ public class RagService {
         this.ragProperties = ragProperties;
         this.macVectorSearch = macVectorSearch;
         this.lawReferenceExpander = lawReferenceExpander;
+        this.precedentSearch = precedentSearch;
     }
 
     /** Colab(Ollama)이 꺼져 있고 예비 모델이 설정돼 있으면 예비 경로로 답한다 */
@@ -245,9 +248,12 @@ public class RagService {
      *   <li>아니면 키워드 검색 (keywordDocuments)</li>
      * </ol>
      * 찾은 법령 조문에는 번호로 연결된 조문을 덧붙인다 (Colab 경로는 RagConfig 의 LawReferenceVectorStore 가 한다).
+     * 판례는 벡터로만 찾으므로 Mac 이 꺼져 있으면 붙지 않는다.
      */
     private List<Document> fallbackDocuments(ChatCommand cmd) {
-        return lawReferenceExpander.expand(withPreviousQuestion(cmd), searchFallback(cmd));
+        String question = withPreviousQuestion(cmd);
+        List<Document> found = lawReferenceExpander.expand(question, searchFallback(cmd));
+        return precedentSearch.append(question, found, macVectorSearch::embed);
     }
 
     private List<Document> searchFallback(ChatCommand cmd) {
@@ -410,7 +416,7 @@ public class RagService {
 
     /** 화면의 출처 표시에 쓰는 검색 청크. relatedTo 는 관련 조문으로 덧붙인 청크에만 있다 (연결된 조문, 예: 제250조) */
     public record SourceChunk(String source, String documentId, Integer chunkIndex, Double score, String content,
-                              String relatedTo) {
+                              String relatedTo, boolean precedent) {
 
         public static SourceChunk from(Document d) {
             Map<String, Object> m = d.getMetadata();
@@ -422,7 +428,8 @@ public class RagService {
                     index instanceof Number n ? n.intValue() : null,
                     d.getScore(),
                     text.length() > 800 ? text.substring(0, 800) + "…" : text,
-                    (String) m.get(LawReferenceExpander.RELATED_TO));
+                    (String) m.get(LawReferenceExpander.RELATED_TO),
+                    PrecedentSearch.DOC_TYPE.equals(m.get("doc_type")));
         }
     }
 }

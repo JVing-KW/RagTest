@@ -268,7 +268,7 @@ function useSuggestion(s) {
           <p class="hint">질문과 비슷해서 검색된 부분입니다. 관련도는 1에 가까울수록 높습니다.</p>
           <article v-for="(c, i) in sourceView.chunks" :key="i" class="chunk">
             <div class="chunk-head">
-              <span>청크 #{{ c.chunkIndex ?? '?' }}</span>
+              <span>{{ c.precedent ? '판례' : `청크 #${c.chunkIndex ?? '?'}` }}</span>
               <span v-if="c.relatedTo" class="score">관련 조문 · {{ c.relatedTo }}와 연결</span>
               <span v-else-if="c.score != null" class="score">관련도 {{ c.score.toFixed(3) }}</span>
             </div>

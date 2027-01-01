@@ -3,6 +3,7 @@ package com.example.ragtest.config;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -11,6 +12,7 @@ import org.springframework.context.annotation.Configuration;
 
 import com.example.ragtest.service.LawReferenceExpander;
 import com.example.ragtest.service.LawReferenceVectorStore;
+import com.example.ragtest.service.PrecedentSearch;
 
 @Configuration
 @EnableConfigurationProperties(RagProperties.class)
@@ -42,9 +44,10 @@ public class RagConfig {
 
     @Bean
     ChatClient ragChatClient(ChatClient.Builder builder, VectorStore vectorStore, RagProperties properties,
-                             LawReferenceExpander lawReferenceExpander) {
+                             LawReferenceExpander lawReferenceExpander, PrecedentSearch precedentSearch,
+                             EmbeddingModel embeddingModel) {
         QuestionAnswerAdvisor ragAdvisor = QuestionAnswerAdvisor
-                .builder(new LawReferenceVectorStore(vectorStore, lawReferenceExpander))
+                .builder(new LawReferenceVectorStore(vectorStore, lawReferenceExpander, precedentSearch, embeddingModel))
                 .searchRequest(SearchRequest.builder()
                         .topK(properties.topK())
                         .similarityThreshold(properties.similarityThreshold())

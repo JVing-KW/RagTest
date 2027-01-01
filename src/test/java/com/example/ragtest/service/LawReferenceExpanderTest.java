@@ -41,7 +41,7 @@ class LawReferenceExpanderTest {
     private LawReferenceExpander expander(boolean enabled, int max) {
         when(documents.lawSignature()).thenReturn("형법.txt:10:1:1");
         when(documents.lawChunks()).thenReturn(LAW);
-        return new LawReferenceExpander(documents, new RagProperties(4, 0.5, 0.35, new RagProperties.LawReference(enabled, max)));
+        return new LawReferenceExpander(documents, new RagProperties(4, 0.5, 0.35, new RagProperties.LawReference(enabled, max), null));
     }
 
     private static Document hit(int index) {
@@ -93,7 +93,7 @@ class LawReferenceExpanderTest {
                 chunk(3, "제351조", "상습범", 0, fraud, "상습으로 제347조의 죄를 범한 자는"),
                 chunk(4, "제352조", "미수범", 0, fraud, "제347조와 제351조의 미수범은 처벌한다.")));
         LawReferenceExpander expander = new LawReferenceExpander(documents,
-                new RagProperties(4, 0.5, 0.35, new RagProperties.LawReference(true, 1)));
+                new RagProperties(4, 0.5, 0.35, new RagProperties.LawReference(true, 1), null));
 
         // 1위는 절도·강도의 상습범이지만, 사기(제347조)와 상습범(제351조) 둘 다와 이어진 제352조가 먼저
         List<Document> found = List.of(new Document("id1", "", java.util.Map.of()),

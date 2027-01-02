@@ -94,7 +94,8 @@ public class DocumentIngestionService {
 
     /**
      * @param type       null 또는 "text" = 일반 문서, "law" = 법령(조문·항 단위)
-     * @param adminCheck 청크가 {@code ingest.admin.min-chunks} 개 이상일 때 부른다. 관리자가 아니면 예외를 던진다
+     * @param adminCheck 청크가 {@code ingest.admin.min-chunks} 개 이상이거나, 이미 있는 문서의 내용을
+     *                   바꿀 때 부른다. 관리자가 아니면 예외를 던진다
      */
     @Transactional
     public IngestResult ingest(String content, String source, String type, Runnable adminCheck) {
@@ -113,6 +114,10 @@ public class DocumentIngestionService {
 
         // 원본은 그대로인데 청크만 지워진 경우(관리 화면에서 삭제 등)는 버전을 그대로 두고 청크만 다시 만든다
         int version = sameContent ? latest.get().getVersion() : latest.map(r -> r.getVersion() + 1).orElse(1);
+        // 이미 있는 문서를 남이 바꾸지 못하게 한다. 내용이 같으면 바뀌는 것이 없으므로 확인하지 않는다
+        if (!sameContent && exists(name)) {
+            adminCheck.run();
+        }
         if (docType != null) {
             return ingestLaw(name, text, hash, version, sameContent, latest, adminCheck);
         }
@@ -215,6 +220,11 @@ public class DocumentIngestionService {
         queryService.updateMetadata(diff.unchanged());
         queryService.deleteByIds(diff.removed());
         return new IngestResult(name, version, chunks.size(), replaced, status, null, changes);
+    }
+
+    /** 지금 검색되거나 배치를 기다리는 문서인가. 삭제한 문서는 원본 기록이 남아 있어도 없는 것으로 본다 */
+    private boolean exists(String name) {
+        return queryService.countBySource(name) > 0 || queue.hasOpen(name);
     }
 
     /** DB 를 바꾸기 전에, 큰 문서면 관리자인지 확인한다 */

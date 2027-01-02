@@ -35,7 +35,7 @@ RagTest/
 │   │   ├── RagConfig.java               # ChatClient + QuestionAnswerAdvisor + 프롬프트 템플릿
 │   │   ├── RagProperties.java           # rag.top-k, rag.similarity-threshold 바인딩
 │   │   ├── CorsConfig.java              # 프론트엔드 도메인 허용 (/api/**)
-│   │   └── AdminAuth.java               # X-Admin-Token 확인 (질문 기록 조회, 문서 삭제, 큰 문서 등록)
+│   │   └── AdminAuth.java               # X-Admin-Token 확인 (질문 기록 조회, 문서 삭제·교체, 큰 문서 등록)
 │   ├── service/
 │   │   ├── DocumentIngestionService.java  # 청크 분할 + 벡터 저장 (문서 등록, 이름 NFC 정규화)
 │   │   ├── DocumentQueryService.java      # 문서 목록·청크 조회·삭제 (JdbcTemplate)
@@ -219,7 +219,7 @@ app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:[*],http://127.
 | `VECTOR_TABLE` | vector_store_bge_m3 | 벡터 테이블. 임베딩 모델마다 따로 씀 |
 | `RAG_SIMILARITY_THRESHOLD` | 0.4 | 유사도 임계값 |
 | `CORS_ALLOWED_ORIGINS` | http://localhost:[\*], http://127.0.0.1:[\*] | 허용할 프론트 주소. 쉼표로 여러 개, 포트 와일드카드 `[*]` 가능 |
-| `ADMIN_TOKEN` | (빈값 = 관리자 API 꺼짐) | 질문 기록 조회, 문서 삭제, 큰 문서 등록용 토큰 (`openssl rand -hex 24`) |
+| `ADMIN_TOKEN` | (빈값 = 관리자 API 꺼짐) | 질문 기록 조회, 문서 삭제·교체, 큰 문서 등록용 토큰 (`openssl rand -hex 24`) |
 | `VITE_API_BASE_URL` (프론트) | (빈값 = 같은 도메인 /api) | `frontend/.env.production`, 빌드 시 고정됨 |
 
 ---
@@ -278,7 +278,7 @@ response.context().getOrDefault(QuestionAnswerAdvisor.RETRIEVED_DOCUMENTS, List.
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
 | POST | `/api/documents` | `{"source": "메모", "content": "..."}` | `{"source", "chunks"}` |
-| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8). 큰 문서는 헤더 `X-Admin-Token` 필요, 위 JSON 등록도 같음 | `{"source", "chunks"}` |
+| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8). 큰 문서와 이미 있는 문서의 교체는 헤더 `X-Admin-Token` 필요, 위 JSON 등록도 같음 | `{"source", "chunks"}` |
 | POST | `/api/chat` | `{"question", "model"?, "messages"?: [{"role","content"}]}` (질문이 비면 400) | `{"answer", "sources": [...]}`. 질문과 답변은 `chat_log`에 저장 |
 | POST | `/api/chat/stream` | 위와 같음 | SSE 이벤트 `meta`, `sources`, `thinking`, `delta`, `done`, `error`. 연결을 끊으면 "사용자가 중지함"으로 기록 |
 | GET | `/api/models` | - | `{"default", "models": [{name, size, parameterSize, family}]}` (임베딩 모델 제외) |

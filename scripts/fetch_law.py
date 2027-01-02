@@ -235,7 +235,7 @@ def upload(base, path, name, token):
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
         if e.code == 401:
-            sys.exit("업로드 실패: 큰 문서는 관리자 토큰이 필요합니다. .env 나 환경 변수의 ADMIN_TOKEN 이 서버와 같은지 확인하세요")
+            sys.exit("업로드 실패: 큰 문서 등록과 문서 교체는 관리자 토큰이 필요합니다. .env 나 환경 변수의 ADMIN_TOKEN 이 서버와 같은지 확인하세요")
         sys.exit(f"업로드 실패 {e.code}: {e.read().decode()[:300]}")
 
 

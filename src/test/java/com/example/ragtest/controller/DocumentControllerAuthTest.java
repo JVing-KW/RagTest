@@ -33,7 +33,7 @@ import com.example.ragtest.service.DocumentIngestionService;
 import com.example.ragtest.service.DocumentQueryService;
 import com.example.ragtest.service.IngestQueueService;
 
-/** 작은 문서는 누구나, 큰 문서(청크 기준)는 관리자 토큰이 있어야 등록된다. */
+/** 작은 새 문서는 누구나, 큰 문서(청크 기준)와 이미 있는 문서의 교체는 관리자 토큰이 있어야 등록된다. */
 class DocumentControllerAuthTest {
 
     private static final String SMALL = "누구나 올릴 수 있는 짧은 메모입니다.";
@@ -99,6 +99,31 @@ class DocumentControllerAuthTest {
         mvc("secret").perform(text(LARGE).header(AdminAuth.HEADER, "secret")).andExpect(status().isOk());
         mvc("secret").perform(law().header(AdminAuth.HEADER, "secret")).andExpect(status().isOk());
         verify(vectorStore, org.mockito.Mockito.times(2)).add(any());
+    }
+
+    @Test
+    void 이미_있는_문서는_작아도_관리자만_바꾼다() throws Exception {
+        when(rawRepository.findFirstByDocKeyOrderByVersionDesc("a.txt"))
+                .thenReturn(Optional.of(DocumentRaw.of("a.txt", 1, "예전 내용", "예전해시")));
+        // 검색되는 문서
+        when(queryService.countBySource("a.txt")).thenReturn(23);
+        mvc("secret").perform(file(SMALL)).andExpect(status().isUnauthorized());
+        // 아직 배치를 기다려 청크가 없는 문서
+        when(queryService.countBySource("a.txt")).thenReturn(0);
+        when(queue.hasOpen("a.txt")).thenReturn(true);
+        mvc("secret").perform(text(SMALL)).andExpect(status().isUnauthorized());
+        verifyNoInteractions(vectorStore);
+        verify(rawRepository, never()).save(any(DocumentRaw.class));
+
+        mvc("secret").perform(text(SMALL).header(AdminAuth.HEADER, "secret")).andExpect(status().isOk());
+        verify(vectorStore).add(any());
+    }
+
+    @Test
+    void 삭제된_문서의_이름은_누구나_다시_쓸_수_있다() throws Exception {
+        when(rawRepository.findFirstByDocKeyOrderByVersionDesc("a.txt"))
+                .thenReturn(Optional.of(DocumentRaw.of("a.txt", 1, "예전 내용", "예전해시")));
+        mvc("secret").perform(text(SMALL)).andExpect(status().isOk());
     }
 
     @Test

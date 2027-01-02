@@ -26,7 +26,7 @@ import com.example.ragtest.service.DocumentQueryService;
 
 import lombok.RequiredArgsConstructor;
 
-/** 문서(지식) 등록·조회·삭제. 등록은 누구나 할 수 있고, 큰 문서 등록과 삭제는 관리자 토큰이 필요하다. */
+/** 문서(지식) 등록·조회·삭제. 새 문서 등록은 누구나 할 수 있고, 큰 문서 등록, 이미 있는 문서 교체, 삭제는 관리자 토큰이 필요하다. */
 @RestController
 @RequestMapping("/api/documents")
 @RequiredArgsConstructor
@@ -68,7 +68,7 @@ public class DocumentController {
     /**
      * JSON으로 텍스트 문서 추가: {"source": "메모", "content": "...", "type": "law"(선택)}.
      * 같은 이름이 이미 있으면 내용이 바뀐 경우에만 새 버전으로 교체한다 (응답의 status 참고).
-     * 청크가 ingest.admin.min-chunks 개 이상인 큰 문서는 X-Admin-Token 이 필요하다.
+     * 청크가 ingest.admin.min-chunks 개 이상인 큰 문서와 이미 있는 문서의 교체는 X-Admin-Token 이 필요하다.
      * type=law 면 조문·항 단위로 자르고, 개정본은 바뀐 조·항만 고친다 (응답의 law 참고).
      */
     @PostMapping
@@ -80,7 +80,7 @@ public class DocumentController {
         return ingest(request.content(), request.source(), request.type(), token);
     }
 
-    /** .txt / .md 파일 업로드. 같은 이름이면 내용이 바뀐 경우에만 새 버전으로 교체한다. type=law 면 법령(조문·항 단위). 큰 문서는 X-Admin-Token 필요 */
+    /** .txt / .md 파일 업로드. 같은 이름이면 내용이 바뀐 경우에만 새 버전으로 교체한다. type=law 면 법령(조문·항 단위). 큰 문서와 교체는 X-Admin-Token 필요 */
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public DocumentIngestionService.IngestResult upload(@RequestParam("file") MultipartFile file,
                                                         @RequestParam(value = "type", required = false) String type,

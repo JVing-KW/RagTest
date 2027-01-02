@@ -96,7 +96,7 @@ export function getDocument(id) {
 }
 
 /** 텍스트 문서 등록 → { source, version, chunks, replacedChunks, status, law } (같은 이름은 바뀐 경우에만 새 버전)
- *  큰 문서는 관리자 토큰이 필요하다 (없거나 틀리면 401)
+ *  큰 문서와 이미 있는 문서의 교체는 관리자 토큰이 필요하다 (없거나 틀리면 401)
  *  type='law' 면 법령: 조문·항 단위로 자르고 개정본은 바뀐 조·항만 고친다 → law: { added, updated, unchanged, removed } */
 export function addDocument(source, content, type, token) {
   const options = json({ source, content, type })
@@ -104,7 +104,7 @@ export function addDocument(source, content, type, token) {
 }
 
 /** .txt / .md 파일 업로드 → { source, version, chunks, replacedChunks, status, jobId }
- *  큰 문서는 관리자 토큰이 필요하다. status=QUEUED 면 청크가 많아 배치 대기열(jobId)에 들어감 */
+ *  큰 문서와 이미 있는 문서의 교체는 관리자 토큰이 필요하다. status=QUEUED 면 청크가 많아 배치 대기열(jobId)에 들어감 */
 export function uploadDocument(file, type, token) {
   const form = new FormData()
   form.append('file', file)

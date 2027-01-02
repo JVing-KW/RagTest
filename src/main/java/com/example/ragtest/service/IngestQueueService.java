@@ -37,6 +37,12 @@ public class IngestQueueService {
         }
     }
 
+    /** 이 문서의 아직 끝나지 않은 요청(대기·처리 중·실패)이 있는가 */
+    @Transactional(readOnly = true)
+    public boolean hasOpen(String docKey) {
+        return !repository.findByDocKeyAndStatusIn(docKey, EnumSet.of(Status.PENDING, Status.RUNNING, Status.FAILED)).isEmpty();
+    }
+
     /**
      * 대기열에 넣는다. 같은 문서의 아직 처리하지 않은(대기·실패) 요청은 새 버전으로 대체되므로 취소한다.
      * 원본 저장과 같은 트랜잭션에서 호출된다.

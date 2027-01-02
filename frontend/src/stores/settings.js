@@ -6,7 +6,7 @@ const KEY = 'ragtest.settings'
 const defaults = {
   theme: 'system', // light | dark | system
   model: '', // 비어 있으면 서버 기본 모델
-  adminToken: '', // 질문 기록 조회·문서 삭제용 (ADMIN_TOKEN)
+  adminToken: '', // 질문 기록 조회, 문서 삭제·교체, 큰 문서 등록용 (ADMIN_TOKEN)
   showThinking: true, // 모델의 생각 과정 표시
 }
 

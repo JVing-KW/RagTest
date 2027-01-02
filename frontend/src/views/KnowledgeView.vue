@@ -6,7 +6,7 @@ import Icon from '../components/Icon.vue'
 import { settings } from '../stores/settings'
 import { formatDateTime, ingestMessage, toast } from '../utils'
 
-// 지식(문서) 관리: 목록, 파일 업로드(끌어다 놓기), 텍스트 붙여넣기, 청크 보기, 삭제(관리자)
+// 지식(문서) 관리: 목록, 파일 업로드(끌어다 놓기), 텍스트 붙여넣기, 청크 보기, 삭제(관리자). 큰 문서 등록과 이미 있는 문서 교체도 관리자만 할 수 있다
 defineProps({ sidebarOpen: Boolean })
 const emit = defineEmits(['toggle-sidebar'])
 
@@ -87,6 +87,14 @@ async function restartJob(job) {
 
 onUnmounted(() => clearTimeout(jobTimer))
 
+function registerError(e) {
+  if (e.status === 404) return '서버에 관리자 토큰이 설정되어 있지 않아 큰 문서를 등록하거나 이미 있는 문서를 바꿀 수 없습니다'
+  if (e.status !== 401) return `등록 실패: ${e.message}`
+  return settings.adminToken
+    ? '큰 문서와 같은 이름의 문서 교체는 관리자만 할 수 있습니다. 저장된 관리자 토큰이 맞지 않습니다'
+    : '큰 문서와 같은 이름의 문서 교체는 관리자만 할 수 있습니다. 새 이름으로 올리거나 설정에서 관리자 토큰을 입력하세요'
+}
+
 async function uploadFiles(files) {
   const list = [...files].filter((f) => /\.(txt|md)$/i.test(f.name))
   if (!list.length) {
@@ -96,12 +104,12 @@ async function uploadFiles(files) {
   uploading.value = true
   try {
     for (const f of list) {
-      const res = await uploadDocument(f, docType())
+      const res = await uploadDocument(f, docType(), settings.adminToken)
       toast(ingestMessage(res))
     }
     await load()
   } catch (e) {
-    toast(`등록 실패: ${e.message}`, 'error')
+    toast(registerError(e), 'error')
   } finally {
     uploading.value = false
   }
@@ -117,18 +125,21 @@ function onPick(e) {
   e.target.value = ''
 }
 
+// 이름을 비우면 서로의 메모를 바꾸려 하지 않도록 시각을 붙인다
+const defaultName = () => `메모 ${new Date().toLocaleString('sv-SE')}`
+
 async function addText() {
   if (!textBody.value.trim()) return
   uploading.value = true
   try {
-    const res = await addDocument(textName.value.trim() || '메모', textBody.value, docType())
+    const res = await addDocument(textName.value.trim() || defaultName(), textBody.value, docType(), settings.adminToken)
     toast(ingestMessage(res))
     textOpen.value = false
     textName.value = ''
     textBody.value = ''
     await load()
   } catch (e) {
-    toast(`등록 실패: ${e.message}`, 'error')
+    toast(registerError(e), 'error')
   } finally {
     uploading.value = false
   }
@@ -192,7 +203,7 @@ onMounted(async () => {
     <div class="page-body">
       <p class="page-desc">
         여기에 등록한 문서는 모든 대화에서 검색되어 답변의 근거로 쓰입니다.
-        문서는 약 500토큰 단위의 청크로 나뉘어 저장됩니다. 지금 {{ docs.length }}개 문서, {{ totalChunks }}개 청크가 있습니다.
+        문서는 약 500토큰 단위의 청크로 나뉘어 저장됩니다. 큰 문서 등록과 이미 있는 문서 교체는 관리자만 할 수 있습니다. 지금 {{ docs.length }}개 문서, {{ totalChunks }}개 청크가 있습니다.
       </p>
 
       <label class="law-toggle">

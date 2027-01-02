@@ -14,6 +14,7 @@
   2. 이 스크립트를 실행할 컴퓨터의 공인 IP(또는 도메인)를 신청 화면에 등록한다.
      등록하지 않은 IP 에서 부르면 "사용자 정보 검증에 실패하였습니다" 로 거절된다.
   3. 인증값은 .env 의 LAW_OC 에 넣는다 (또는 --oc, 환경 변수 LAW_OC). 저장소에 올리지 않는다.
+  4. --upload 로 올리는 법령은 대개 큰 문서라 RagTest 의 관리자 토큰이 필요하다. .env 나 환경 변수의 ADMIN_TOKEN 을 쓴다.
 
 만드는 텍스트 (law.go.kr 본문과 같은 모양, RagTest LawChunker 가 읽는 형식)
     형법
@@ -219,7 +220,7 @@ def to_text(data):
 
 # ---------------------------------------------------------------- 올리기
 
-def upload(base, path, name):
+def upload(base, path, name, token):
     boundary = uuid.uuid4().hex
     body = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\nlaw\r\n"
@@ -227,25 +228,34 @@ def upload(base, path, name):
         f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
     ).encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
     req = urllib.request.Request(base.rstrip("/") + "/api/documents/upload", data=body, method="POST",
-                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                                          "X-Admin-Token": token})
     try:
         with urllib.request.urlopen(req, timeout=120) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
+        if e.code == 401:
+            sys.exit("업로드 실패: 큰 문서 등록과 문서 교체는 관리자 토큰이 필요합니다. .env 나 환경 변수의 ADMIN_TOKEN 이 서버와 같은지 확인하세요")
         sys.exit(f"업로드 실패 {e.code}: {e.read().decode()[:300]}")
 
 
-def load_oc(arg):
-    if arg:
-        return arg
-    if os.environ.get("LAW_OC"):
-        return os.environ["LAW_OC"]
+def load_env(key):
+    """환경 변수, 없으면 .env 에서 읽는다"""
+    if os.environ.get(key):
+        return os.environ[key]
     env = ROOT / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
-            if line.startswith("LAW_OC="):
+            if line.startswith(f"{key}="):
                 return line.split("=", 1)[1].strip()
-    sys.exit("인증값(OC)이 없습니다. .env 에 LAW_OC=… 를 넣거나 --oc 로 주세요")
+    return ""
+
+
+def load_oc(arg):
+    oc = arg or load_env("LAW_OC")
+    if not oc:
+        sys.exit("인증값(OC)이 없습니다. .env 에 LAW_OC=… 를 넣거나 --oc 로 주세요")
+    return oc
 
 
 def main():
@@ -282,7 +292,7 @@ def main():
     print(f"저장: {out} (조문 {articles}개, {len(body):,}자)")
 
     if args.upload:
-        res = upload(args.upload, out, f"{name}.txt")
+        res = upload(args.upload, out, f"{name}.txt", load_env("ADMIN_TOKEN"))
         law = res.get("law") or {}
         print(f"올림: {res.get('source')} v{res.get('version')} {res.get('status')}"
               f" - 조문·항 {res.get('chunks')}개 (추가 {law.get('added')} · 수정 {law.get('updated')}"

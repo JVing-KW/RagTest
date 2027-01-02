@@ -32,7 +32,7 @@ class DocumentIngestionServiceTest {
     private final DocumentQueryService queryService = mock(DocumentQueryService.class);
     private final IngestQueueService queue = mock(IngestQueueService.class);
     private final OllamaHealth ollamaHealth = mock(OllamaHealth.class);
-    private final DocumentIngestionService service = new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 9);
+    private final DocumentIngestionService service = new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 9, 9);
 
     DocumentIngestionServiceTest() {
         when(rawRepository.save(any(DocumentRaw.class))).thenAnswer(i -> i.getArgument(0));
@@ -247,7 +247,7 @@ class DocumentIngestionServiceTest {
 
     /** 법령 테스트는 바뀐 조·항이 20개 이상일 때만 배치로 보내는 서비스로 (예제는 9개) */
     private final DocumentIngestionService lawService =
-            new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 20);
+            new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 20, 9);
 
     private static String law() throws java.io.IOException {
         return com.example.ragtest.law.LawChunkerTest.sample();
@@ -311,7 +311,7 @@ class DocumentIngestionServiceTest {
 
     @Test
     void 바뀐_조항이_많으면_대기열에_넣고_벡터DB는_그대로_둔다() throws Exception {
-        DocumentIngestionService small = new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 2);
+        DocumentIngestionService small = new DocumentIngestionService(vectorStore, rawRepository, queryService, queue, ollamaHealth, 2, 9);
         String amended = lawV1Stored().replace("3년간", "5년간").replace("매일 한 번", "매일 두 번");
 
         IngestResult result = small.ingest(amended, "은하수.txt", "law");

@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * 관리자 전용 API(질문 기록 조회, 문서 삭제) 보호.
+ * 관리자 전용 API(질문 기록 조회, 문서 등록·재시도·삭제) 보호.
  * X-Admin-Token 헤더가 ADMIN_TOKEN 과 같아야 한다. ADMIN_TOKEN 이 비어 있으면 관리자 API 는 꺼진다(404).
  */
 @Component

@@ -81,10 +81,10 @@ RagTest의 현재 기술 스택, 버전, 실행 환경을 정리한 문서입니
 ### API
 | 메서드 | 경로 | 요청 | 응답 |
 |---|---|---|---|
-| POST | `/api/documents` | `{"source", "content", "type"}` (JSON, `type` 선택: `law`) | `{"source", "version", "chunks", "replacedChunks", "status", "law"}`. `law` = 법령일 때 `{added, updated, unchanged, removed}` |
-| POST | `/api/documents/upload` | multipart `file` (.txt / .md, UTF-8), `type`(선택: `law`) | 위와 같음 + `jobId`. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦), `QUEUED`(청크가 많아 배치 대기열 `jobId` 에 넣음). 같은 문서를 배치 서버가 처리 중이면 409. 작은 문서는 Colab 이 꺼져 있으면 503 |
+| POST | `/api/documents` | 헤더 `X-Admin-Token`, `{"source", "content", "type"}` (JSON, `type` 선택: `law`) | `{"source", "version", "chunks", "replacedChunks", "status", "law"}`. `law` = 법령일 때 `{added, updated, unchanged, removed}` |
+| POST | `/api/documents/upload` | 헤더 `X-Admin-Token`, multipart `file` (.txt / .md, UTF-8), `type`(선택: `law`) | 위와 같음 + `jobId`. `status`: `CREATED`, `UPDATED`(새 버전으로 교체), `UNCHANGED`(내용 같음), `RESTORED`(청크만 다시 만듦), `QUEUED`(청크가 많아 배치 대기열 `jobId` 에 넣음). 같은 문서를 배치 서버가 처리 중이면 409. 작은 문서는 Colab 이 꺼져 있으면 503 |
 | GET | `/api/documents/jobs?limit`, `/api/documents/jobs/{id}` | - | 배치 대기열 `{id, source, version, status, written, total, attempts, createdAt, startedAt, endedAt, error}`. `status`: `PENDING` `RUNNING` `COMPLETED` `FAILED` `CANCELED` |
-| POST | `/api/documents/jobs/{id}/restart` | - | 실패한 요청을 다시 `PENDING` 으로. 다음 배치 때 커밋한 청크 다음부터 이어서 처리. 같은 문서의 가장 최근 요청만 가능, 아니면 409 |
+| POST | `/api/documents/jobs/{id}/restart` | 헤더 `X-Admin-Token` | 실패한 요청을 다시 `PENDING` 으로. 다음 배치 때 커밋한 청크 다음부터 이어서 처리. 같은 문서의 가장 최근 요청만 가능, 아니면 409 |
 | POST | `/api/chat` | `{"question", "model"?, "messages"?}` | `{"answer", "sources"}` (`chat_log`에 저장) |
 | POST | `/api/chat/stream` | 위와 같음 | SSE: `meta`, `sources`, `thinking`, `delta`, `done`, `error` |
 | POST | `/api/agent` | 위와 같음 | `{"answer", "steps", "sources", "model", "elapsedMs"}` (도구를 쓰는 에이전트, `docs/agent-study/README.md`) |
@@ -257,7 +257,7 @@ Colab(Ollama)이 응답하지 않으면 답변은 Claude 가 만들고, 문서�
 | `ANTHROPIC_MODEL`, `ANTHROPIC_EFFORT`, `ANTHROPIC_MAX_TOKENS` | 백엔드 | claude-opus-5-5, medium, 4096 |
 | `ANTHROPIC_DAILY_LIMIT_PER_IP`, `ANTHROPIC_DAILY_LIMIT_TOTAL` | 백엔드 | 20, 200 (한국 시간 하루 기준 예비 모델 사용 한도, 서버 재시작 시 초기화) |
 | `CORS_ALLOWED_ORIGINS` | 백엔드 | http://localhost:[\*], http://127.0.0.1:[\*] (포트 와일드카드) |
-| `ADMIN_TOKEN` | 백엔드 | (빈값 = 질문 기록 조회 API 꺼짐) |
+| `ADMIN_TOKEN` | 백엔드 | (빈값 = 질문 기록 조회, 문서 등록·삭제 API 꺼짐) |
 | `VITE_API_BASE_URL` | 프론트 (빌드 시) | (빈값 = 같은 도메인의 `/api`) |
 
 ---

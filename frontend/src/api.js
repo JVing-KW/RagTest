@@ -95,19 +95,20 @@ export function getDocument(id) {
   return request(`/api/documents/${encodeURIComponent(id)}`)
 }
 
-/** 텍스트 문서 등록 → { source, version, chunks, replacedChunks, status, law } (같은 이름은 바뀐 경우에만 새 버전)
+/** 텍스트 문서 등록 (관리자 토큰 필요) → { source, version, chunks, replacedChunks, status, law } (같은 이름은 바뀐 경우에만 새 버전)
  *  type='law' 면 법령: 조문·항 단위로 자르고 개정본은 바뀐 조·항만 고친다 → law: { added, updated, unchanged, removed } */
-export function addDocument(source, content, type) {
-  return request('/api/documents', json({ source, content, type }))
+export function addDocument(source, content, type, token) {
+  const options = json({ source, content, type })
+  return request('/api/documents', { ...options, headers: { ...options.headers, ...adminHeaders(token) } })
 }
 
-/** .txt / .md 파일 업로드 → { source, version, chunks, replacedChunks, status, jobId }
+/** .txt / .md 파일 업로드 (관리자 토큰 필요) → { source, version, chunks, replacedChunks, status, jobId }
  *  status=QUEUED 면 청크가 많아 배치 대기열(jobId)에 들어감 */
-export function uploadDocument(file, type) {
+export function uploadDocument(file, type, token) {
   const form = new FormData()
   form.append('file', file)
   if (type) form.append('type', type)
-  return request('/api/documents/upload', { method: 'POST', body: form })
+  return request('/api/documents/upload', { method: 'POST', headers: adminHeaders(token), body: form })
 }
 
 /** 최근 배치 대기열 → [{ id, source, version, status, written, total, attempts, createdAt, startedAt, endedAt, error }]
@@ -116,9 +117,9 @@ export function listIngestJobs(limit = 10) {
   return request(`/api/documents/jobs?limit=${limit}`)
 }
 
-/** 실패한 작업을 다시 대기열에 넣는다 (다음 배치 때 이어서 처리) */
-export function restartIngestJob(id) {
-  return request(`/api/documents/jobs/${id}/restart`, { method: 'POST' })
+/** 실패한 작업을 다시 대기열에 넣는다 (관리자 토큰 필요, 다음 배치 때 이어서 처리) */
+export function restartIngestJob(id, token) {
+  return request(`/api/documents/jobs/${id}/restart`, { method: 'POST', headers: adminHeaders(token) })
 }
 
 /** 문서 삭제 (관리자 토큰 필요) → { id, deletedChunks } */

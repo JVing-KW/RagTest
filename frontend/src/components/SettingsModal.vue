@@ -82,7 +82,7 @@ function clearChats() {
         <section v-else class="settings-panel">
           <div class="field">
             <label for="admin-token">관리자 토큰</label>
-            <p class="hint">서버 <code>.env</code>의 <code>ADMIN_TOKEN</code> 값입니다. 질문 기록 조회와 문서 삭제에 쓰이며, 이 브라우저에만 저장됩니다.</p>
+            <p class="hint">서버 <code>.env</code>의 <code>ADMIN_TOKEN</code> 값입니다. 질문 기록 조회와 문서 등록·삭제에 쓰이며, 이 브라우저에만 저장됩니다.</p>
             <div class="inline">
               <input id="admin-token" v-model="token" type="password" placeholder="ADMIN_TOKEN" autocomplete="off" />
               <button class="btn" @click="saveToken">저장</button>

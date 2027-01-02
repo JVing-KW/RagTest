@@ -26,7 +26,7 @@ import com.example.ragtest.service.DocumentQueryService;
 
 import lombok.RequiredArgsConstructor;
 
-/** 문서(지식) 등록·조회·삭제. 삭제는 관리자 토큰이 필요하다. */
+/** 문서(지식) 등록·조회·삭제. 등록·재시도·삭제는 관리자 토큰이 필요하다 (등록한 문서는 모든 사용자의 답변 근거가 된다). */
 @RestController
 @RequestMapping("/api/documents")
 @RequiredArgsConstructor
@@ -66,23 +66,27 @@ public class DocumentController {
     }
 
     /**
-     * JSON으로 텍스트 문서 추가: {"source": "메모", "content": "...", "type": "law"(선택)}.
+     * JSON으로 텍스트 문서 추가 (X-Admin-Token 필요): {"source": "메모", "content": "...", "type": "law"(선택)}.
      * 같은 이름이 이미 있으면 내용이 바뀐 경우에만 새 버전으로 교체한다 (응답의 status 참고).
      * type=law 면 조문·항 단위로 자르고, 개정본은 바뀐 조·항만 고친다 (응답의 law 참고).
      */
     @PostMapping
-    public DocumentIngestionService.IngestResult addDocument(@RequestBody DocumentRequest request) {
+    public DocumentIngestionService.IngestResult addDocument(@RequestBody DocumentRequest request,
+                                                             @RequestHeader(value = AdminAuth.HEADER, required = false) String token) {
+        adminAuth.check(token);
         if (request.content() == null || request.content().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "content 가 비어 있습니다");
         }
         return ingest(request.content(), request.source(), request.type());
     }
 
-    /** .txt / .md 파일 업로드. 같은 이름이면 내용이 바뀐 경우에만 새 버전으로 교체한다. type=law 면 법령(조문·항 단위) */
+    /** .txt / .md 파일 업로드 (X-Admin-Token 필요). 같은 이름이면 내용이 바뀐 경우에만 새 버전으로 교체한다. type=law 면 법령(조문·항 단위) */
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public DocumentIngestionService.IngestResult upload(@RequestParam("file") MultipartFile file,
-                                                        @RequestParam(value = "type", required = false) String type)
+                                                        @RequestParam(value = "type", required = false) String type,
+                                                        @RequestHeader(value = AdminAuth.HEADER, required = false) String token)
             throws IOException {
+        adminAuth.check(token);
         String source = file.getOriginalFilename();
         String content = new String(file.getBytes(), StandardCharsets.UTF_8);
         if (content.isBlank()) {
@@ -110,9 +114,11 @@ public class DocumentController {
         return queueService.get(jobId);
     }
 
-    /** 실패한 작업을 다시 대기열에 넣는다. 다음 배치 때 커밋한 청크 다음부터 이어서 처리된다 */
+    /** 실패한 작업을 다시 대기열에 넣는다 (X-Admin-Token 필요). 다음 배치 때 커밋한 청크 다음부터 이어서 처리된다 */
     @PostMapping("/jobs/{jobId}/restart")
-    public IngestQueueService.JobView restart(@PathVariable long jobId) {
+    public IngestQueueService.JobView restart(@PathVariable long jobId,
+                                              @RequestHeader(value = AdminAuth.HEADER, required = false) String token) {
+        adminAuth.check(token);
         return queueService.retry(jobId);
     }
 

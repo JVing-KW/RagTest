@@ -14,7 +14,7 @@
   2. 이 스크립트를 실행할 컴퓨터의 공인 IP(또는 도메인)를 신청 화면에 등록한다.
      등록하지 않은 IP 에서 부르면 "사용자 정보 검증에 실패하였습니다" 로 거절된다.
   3. 인증값은 .env 의 LAW_OC 에 넣는다 (또는 --oc, 환경 변수 LAW_OC). 저장소에 올리지 않는다.
-  4. --upload 를 쓰려면 RagTest 의 관리자 토큰이 필요하다. .env 나 환경 변수의 ADMIN_TOKEN 을 쓴다.
+  4. --upload 로 올리는 법령은 대개 큰 문서라 RagTest 의 관리자 토큰이 필요하다. .env 나 환경 변수의 ADMIN_TOKEN 을 쓴다.
 
 만드는 텍스트 (law.go.kr 본문과 같은 모양, RagTest LawChunker 가 읽는 형식)
     형법
@@ -234,6 +234,8 @@ def upload(base, path, name, token):
         with urllib.request.urlopen(req, timeout=120) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
+        if e.code == 401:
+            sys.exit("업로드 실패: 큰 문서는 관리자 토큰이 필요합니다. .env 나 환경 변수의 ADMIN_TOKEN 이 서버와 같은지 확인하세요")
         sys.exit(f"업로드 실패 {e.code}: {e.read().decode()[:300]}")
 
 
@@ -266,9 +268,6 @@ def main():
     ap.add_argument("--from-json", help="API 를 부르지 않고 저장해 둔 응답으로 변환")
     ap.add_argument("--upload", metavar="URL", help="변환한 뒤 RagTest 에 법령으로 올림 (예: http://52.62.163.34)")
     args = ap.parse_args()
-    token = load_env("ADMIN_TOKEN") if args.upload else ""
-    if args.upload and not token:
-        sys.exit("관리자 토큰이 없습니다. .env 나 환경 변수에 ADMIN_TOKEN=… 을 넣으세요 (서버의 값과 같아야 합니다)")
 
     if args.from_json:
         data = json.loads(Path(args.from_json).read_text(encoding="utf-8"))
@@ -293,7 +292,7 @@ def main():
     print(f"저장: {out} (조문 {articles}개, {len(body):,}자)")
 
     if args.upload:
-        res = upload(args.upload, out, f"{name}.txt", token)
+        res = upload(args.upload, out, f"{name}.txt", load_env("ADMIN_TOKEN"))
         law = res.get("law") or {}
         print(f"올림: {res.get('source')} v{res.get('version')} {res.get('status')}"
               f" - 조문·항 {res.get('chunks')}개 (추가 {law.get('added')} · 수정 {law.get('updated')}"

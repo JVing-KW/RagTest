@@ -6,7 +6,7 @@ import Icon from '../components/Icon.vue'
 import { settings } from '../stores/settings'
 import { formatDateTime, ingestMessage, toast } from '../utils'
 
-// 지식(문서) 관리: 목록, 파일 업로드(끌어다 놓기), 텍스트 붙여넣기, 청크 보기, 삭제. 등록·재시도·삭제는 관리자 토큰이 필요하다
+// 지식(문서) 관리: 목록, 파일 업로드(끌어다 놓기), 텍스트 붙여넣기, 청크 보기, 삭제(관리자). 큰 문서 등록도 관리자만 할 수 있다
 defineProps({ sidebarOpen: Boolean })
 const emit = defineEmits(['toggle-sidebar'])
 
@@ -49,15 +49,6 @@ async function load() {
   loadJobs()
 }
 
-// ---------------------------------------------------------------- 관리자 토큰
-function hasToken() {
-  if (settings.adminToken) return true
-  toast('문서를 등록하거나 삭제하려면 설정 → 관리자에서 관리자 토큰을 입력하세요', 'error')
-  return false
-}
-
-const failure = (action, e) => (e.status === 401 ? '관리자 토큰이 맞지 않습니다' : `${action} 실패: ${e.message}`)
-
 // ---------------------------------------------------------------- 배치 작업 (큰 문서의 임베딩·저장)
 const jobs = ref([])
 const JOB_LABEL = { PENDING: '대기', RUNNING: '처리 중', COMPLETED: '완료', FAILED: '실패', CANCELED: '취소' }
@@ -85,24 +76,26 @@ async function loadJobs() {
 }
 
 async function restartJob(job) {
-  if (!hasToken()) return
   try {
-    await restartIngestJob(job.id, settings.adminToken)
+    await restartIngestJob(job.id)
     toast(`"${job.source}" 작업을 다시 대기열에 넣었습니다. 다음 배치 때 이어서 처리합니다`)
     loadJobs()
   } catch (e) {
-    toast(failure('재시작', e), 'error')
+    toast(`재시작 실패: ${e.message}`, 'error')
   }
 }
 
 onUnmounted(() => clearTimeout(jobTimer))
 
-function pickFiles() {
-  if (hasToken()) fileInput.value.click()
+function registerError(e) {
+  if (e.status === 404) return '서버에 관리자 토큰이 설정되어 있지 않아 큰 문서를 등록할 수 없습니다'
+  if (e.status !== 401) return `등록 실패: ${e.message}`
+  return settings.adminToken
+    ? '큰 문서는 관리자만 등록할 수 있습니다. 저장된 관리자 토큰이 맞지 않습니다'
+    : '큰 문서는 관리자만 등록할 수 있습니다. 설정 → 관리자에서 관리자 토큰을 입력하세요'
 }
 
 async function uploadFiles(files) {
-  if (!hasToken()) return
   const list = [...files].filter((f) => /\.(txt|md)$/i.test(f.name))
   if (!list.length) {
     toast('.txt 또는 .md 파일만 올릴 수 있습니다', 'error')
@@ -116,7 +109,7 @@ async function uploadFiles(files) {
     }
     await load()
   } catch (e) {
-    toast(failure('등록', e), 'error')
+    toast(registerError(e), 'error')
   } finally {
     uploading.value = false
   }
@@ -133,7 +126,7 @@ function onPick(e) {
 }
 
 async function addText() {
-  if (!textBody.value.trim() || !hasToken()) return
+  if (!textBody.value.trim()) return
   uploading.value = true
   try {
     const res = await addDocument(textName.value.trim() || '메모', textBody.value, docType(), settings.adminToken)
@@ -143,7 +136,7 @@ async function addText() {
     textBody.value = ''
     await load()
   } catch (e) {
-    toast(failure('등록', e), 'error')
+    toast(registerError(e), 'error')
   } finally {
     uploading.value = false
   }
@@ -172,7 +165,10 @@ async function openDoc(id) {
 watch(() => route.query.doc, openDoc)
 
 async function remove(doc) {
-  if (!hasToken()) return
+  if (!settings.adminToken) {
+    toast('삭제하려면 설정 → 관리자에서 관리자 토큰을 입력하세요', 'error')
+    return
+  }
   if (!confirm(`"${doc.source}" 문서(청크 ${doc.chunks}개)를 삭제할까요? 되돌릴 수 없습니다.`)) return
   try {
     const res = await deleteDocument(doc.id, settings.adminToken)
@@ -180,7 +176,7 @@ async function remove(doc) {
     if (route.query.doc === doc.id) router.replace({ query: {} })
     await load()
   } catch (e) {
-    toast(failure('삭제', e), 'error')
+    toast(e.status === 401 ? '관리자 토큰이 맞지 않습니다' : `삭제 실패: ${e.message}`, 'error')
   }
 }
 
@@ -197,14 +193,14 @@ onMounted(async () => {
       <h1 class="page-title"><Icon name="book" /> 지식</h1>
       <div class="topbar-spacer" />
       <button class="btn" @click="textOpen = !textOpen"><Icon name="edit" :size="15" /> 텍스트로 추가</button>
-      <button class="btn primary" :disabled="uploading" @click="pickFiles"><Icon name="upload" :size="15" /> 파일 올리기</button>
+      <button class="btn primary" :disabled="uploading" @click="fileInput.click()"><Icon name="upload" :size="15" /> 파일 올리기</button>
       <input ref="fileInput" type="file" accept=".txt,.md" multiple hidden @change="onPick" />
     </header>
 
     <div class="page-body">
       <p class="page-desc">
         여기에 등록한 문서는 모든 대화에서 검색되어 답변의 근거로 쓰입니다.
-        문서는 약 500토큰 단위의 청크로 나뉘어 저장됩니다. 지금 {{ docs.length }}개 문서, {{ totalChunks }}개 청크가 있습니다.
+        문서는 약 500토큰 단위의 청크로 나뉘어 저장됩니다. 큰 문서는 관리자만 등록할 수 있습니다. 지금 {{ docs.length }}개 문서, {{ totalChunks }}개 청크가 있습니다.
       </p>
 
       <label class="law-toggle">
@@ -227,7 +223,7 @@ onMounted(async () => {
         @dragover.prevent="dragging = true"
         @dragleave.prevent="dragging = false"
         @drop.prevent="onDrop"
-        @click="pickFiles"
+        @click="fileInput.click()"
       >
         <Icon name="upload" :size="22" />
         <span>{{ uploading ? '등록하는 중…' : '.txt / .md 파일을 여기에 끌어다 놓거나 클릭해서 고르세요' }}</span>

@@ -61,6 +61,7 @@ public class DocumentIngestionService {
     private final IngestQueueService queue;
     private final OllamaHealth ollamaHealth;
     private final int batchMinChunks;
+    private final int adminMinChunks;
     private static final TokenTextSplitter SPLITTER = TokenTextSplitter.builder()
             .withChunkSize(500)
             .withChunkOverlap(50)
@@ -69,13 +70,15 @@ public class DocumentIngestionService {
     public DocumentIngestionService(VectorStore vectorStore, DocumentRawRepository rawRepository,
                                     DocumentQueryService queryService, IngestQueueService queue,
                                     OllamaHealth ollamaHealth,
-                                    @Value("${ingest.batch.min-chunks:9}") int batchMinChunks) {
+                                    @Value("${ingest.batch.min-chunks:9}") int batchMinChunks,
+                                    @Value("${ingest.admin.min-chunks:9}") int adminMinChunks) {
         this.vectorStore = vectorStore;
         this.rawRepository = rawRepository;
         this.queryService = queryService;
         this.queue = queue;
         this.ollamaHealth = ollamaHealth;
         this.batchMinChunks = batchMinChunks;
+        this.adminMinChunks = adminMinChunks;
     }
 
     @Transactional
@@ -83,9 +86,18 @@ public class DocumentIngestionService {
         return ingest(content, source, null);
     }
 
-    /** @param type null 또는 "text" = 일반 문서, "law" = 법령(조문·항 단위) */
+    /** 관리자 확인 없이 등록한다 (내부·테스트용). 외부 요청은 아래 메서드를 쓴다 */
     @Transactional
     public IngestResult ingest(String content, String source, String type) {
+        return ingest(content, source, type, () -> { });
+    }
+
+    /**
+     * @param type       null 또는 "text" = 일반 문서, "law" = 법령(조문·항 단위)
+     * @param adminCheck 청크가 {@code ingest.admin.min-chunks} 개 이상일 때 부른다. 관리자가 아니면 예외를 던진다
+     */
+    @Transactional
+    public IngestResult ingest(String content, String source, String type, Runnable adminCheck) {
         String docType = docType(type);
         String name = normalizeName(source);
         String text = normalizeContent(content);
@@ -102,7 +114,7 @@ public class DocumentIngestionService {
         // 원본은 그대로인데 청크만 지워진 경우(관리 화면에서 삭제 등)는 버전을 그대로 두고 청크만 다시 만든다
         int version = sameContent ? latest.get().getVersion() : latest.map(r -> r.getVersion() + 1).orElse(1);
         if (docType != null) {
-            return ingestLaw(name, text, hash, version, sameContent, latest);
+            return ingestLaw(name, text, hash, version, sameContent, latest, adminCheck);
         }
 
         // DB 를 바꾸기 전에 청크부터 만든다. 너무 짧아 청크가 하나도 안 나오면 조용히 넘어가지 말고 거절한다
@@ -110,6 +122,7 @@ public class DocumentIngestionService {
         if (chunks.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "내용이 너무 짧아 등록할 청크가 없습니다");
         }
+        checkAdmin(chunks.size(), adminCheck);
 
         if (sameContent) {
             // 최신 버전 청크가 빠짐없이 있고 다른 버전 청크가 섞여 있지 않을 때만 그대로 둔다
@@ -157,13 +170,14 @@ public class DocumentIngestionService {
 
     /** 법령: 조문·항 단위로 바뀐 것만 고친다 (위 일반 문서 흐름과 순서는 같다) */
     private IngestResult ingestLaw(String name, String text, String hash, int version, boolean sameContent,
-                                   Optional<DocumentRaw> latest) {
+                                   Optional<DocumentRaw> latest, Runnable adminCheck) {
         List<Document> chunks;
         try {
             chunks = LawChunker.chunksOf(name, version, text, hash, Instant.now());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "법령으로 자를 수 없습니다: " + e.getMessage());
         }
+        checkAdmin(chunks.size(), adminCheck);
         Map<String, String> existing = queryService.chunkHashes(name);
         LawChunker.Diff diff = LawChunker.diff(chunks, existing);
         LawChanges changes = new LawChanges(diff.added(), diff.updated(), diff.unchanged().size(), diff.removed().size());
@@ -201,6 +215,13 @@ public class DocumentIngestionService {
         queryService.updateMetadata(diff.unchanged());
         queryService.deleteByIds(diff.removed());
         return new IngestResult(name, version, chunks.size(), replaced, status, null, changes);
+    }
+
+    /** DB 를 바꾸기 전에, 큰 문서면 관리자인지 확인한다 */
+    private void checkAdmin(int chunks, Runnable adminCheck) {
+        if (chunks >= adminMinChunks) {
+            adminCheck.run();
+        }
     }
 
     private static String docType(String type) {

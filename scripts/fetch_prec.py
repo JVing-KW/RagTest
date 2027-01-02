@@ -2,6 +2,7 @@
 """국가법령정보 Open API 에서 형법을 참조한 대법원 판례를 받아 law/prec/ 에 저장한다. DB 에는 쓰지 않는다.
 
     python3 scripts/fetch_prec.py --articles 제10조,제16조 --per-article 4 --total 100
+    python3 scripts/fetch_prec.py --all      # 형법을 참조한 판례 전부. 받은 파일은 건너뛰므로 끊기면 다시 실행
 
 --articles 의 조문을 참조한 최근 판례를 조문마다 --per-article 건, 나머지는 전체에서 무작위(--seed)로 골라 --total 건을 채운다.
 인증값(LAW_OC)은 fetch_law.py 와 같다. 결과: law/prec/<일련번호>.json 과 청크 목록 law/prec-chunks.json
@@ -30,6 +31,41 @@ def search(oc, page=1, display=100, **query):
             break
         time.sleep(wait)
     return int(data["totalCnt"]), as_list(data.get("prec"))
+
+
+def list_all(oc, rounds=4):
+    """형법을 참조한 판례 목록 전체. 빠진 쪽이 있을 수 있어 전체 건수만큼 모일 때까지 몇 번 다시 훑는다"""
+    rows, total = {}, 0
+    for _ in range(rounds):
+        page, last = 1, 1
+        while page <= last:
+            found, part = retry(lambda: search(oc, page=page, JO="형법"))
+            total = max(total, found)
+            last = -(-total // 100)
+            if not part:  # 어떤 쪽은 늘 0건으로 온다. 10건씩, 그래도 안 되면 1건씩 나눠 받는다
+                for small in range((page - 1) * 10 + 1, page * 10 + 1):
+                    ten = retry(lambda: search(oc, page=small, display=10, JO="형법"))[1]
+                    for one in range((small - 1) * 10 + 1, small * 10 + 1) if not ten else ():
+                        ten += retry(lambda: search(oc, page=one, display=1, JO="형법"))[1]
+                    part += ten
+            rows.update((r["판례일련번호"], r) for r in part)
+            page += 1
+            time.sleep(0.15)
+        if len(rows) >= total:
+            break
+    print(f"목록: {total}건 중 {len(rows)}건", flush=True)
+    return list(rows.values())
+
+
+def retry(f, waits=(2, 10, 30, 60)):
+    for wait in (*waits, None):
+        try:
+            return f()
+        except (OSError, ValueError, KeyError, SystemExit) as e:
+            if wait is None:
+                raise
+            print(f"다시 시도 ({wait}초 뒤): {type(e).__name__}", flush=True)
+            time.sleep(wait)
 
 
 def criminal_articles(refs):
@@ -94,6 +130,7 @@ def main():
     ap.add_argument("--per-article", type=int, default=4)
     ap.add_argument("--total", type=int, default=100)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--all", action="store_true", help="형법을 참조한 판례 전부")
     ap.add_argument("--oc")
     a = ap.parse_args()
     oc = load_oc(a.oc)
@@ -108,12 +145,14 @@ def main():
         tried.add(pid)
         f = out / f"{pid}.json"
         if not f.exists():
-            body = call("lawService.do", {"OC": oc, "target": "prec", "type": "JSON", "ID": pid})
-            f.write_text(json.dumps(body.get("PrecService", body), ensure_ascii=False), encoding="utf-8")
+            body = retry(lambda: call("lawService.do", {"OC": oc, "target": "prec", "type": "JSON", "ID": pid}))
+            tmp = f.with_suffix(".tmp")  # 받다가 끊겨도 반쪽 파일이 남지 않게
+            tmp.write_text(json.dumps(body.get("PrecService", body), ensure_ascii=False), encoding="utf-8")
+            tmp.replace(f)
             time.sleep(0.15)
         p = json.loads(f.read_text(encoding="utf-8"))
         arts = criminal_articles(clean(p.get("참조조문")))
-        if not p.get("판시사항") or not arts or (why != "무작위" and why not in arts):
+        if not p.get("판시사항") or not arts or (why.startswith("제") and why not in arts):
             return False
         picked[pid] = {"why": why, **p}
         return True
@@ -126,9 +165,15 @@ def main():
                 break
             n += take(r, art)
         print(f"{art}: 검색 {total}건, 고름 {n}건")
+    if a.all:
+        rows = list_all(oc)
+        for i, row in enumerate(rows, 1):
+            take(row, "전체")
+            if i % 200 == 0:
+                print(f"{i}/{len(rows)} 확인, 고름 {len(picked)}건", flush=True)
     total, _ = search(oc, display=1, JO="형법")
     rng = random.Random(a.seed)
-    while len(picked) < a.total:
+    while not a.all and len(picked) < a.total:
         rows = search(oc, page=rng.randint(1, total), display=1, JO="형법")[1]
         if rows:
             take(rows[0], "무작위")

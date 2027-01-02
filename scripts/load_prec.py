@@ -63,11 +63,14 @@ def main():
         todo = [r for r in rows if same.get(r[0]) != r[1]]
         for n in range(0, len(todo), 10):
             part = todo[n:n + 10]
-            for (rid, content, meta), e in zip(part, embed(a.ollama, [r[1] for r in part])):
-                db.execute(f"insert into {table} values (%s, %s, %s, %s::vector) on conflict (id) do update set "
-                           "content = excluded.content, metadata = excluded.metadata, embedding = excluded.embedding",
-                           (rid, content, meta, str(e)))
+            vectors = embed(a.ollama, [r[1] for r in part])
+            with db.cursor() as cur:  # executemany 는 한 번에 묶어 보낸다 (RDS 가 멀어 한 줄씩 보내면 느림)
+                cur.executemany(f"insert into {table} values (%s, %s, %s, %s::vector) on conflict (id) do update set "
+                                "content = excluded.content, metadata = excluded.metadata, embedding = excluded.embedding",
+                                [(*r, str(e)) for r, e in zip(part, vectors)])
             db.commit()
+            if n % 500 == 0:
+                print(f"{n + len(part)}/{len(todo)}", flush=True)
         total, = db.execute(f"select count(*) from {table}").fetchone()
         print(f"넣거나 고친 청크 {len(todo)}개, 테이블 전체 {total}개")
 
